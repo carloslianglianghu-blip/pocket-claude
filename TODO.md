@@ -1,6 +1,11 @@
-# Claude Code Telegram Bridge
+# Claude Code IM Bridge
 
-通过 Telegram 远程控制 Claude Code，随时随地开发项目。
+通过 IM 工具远程控制 Claude Code，随时随地开发项目。
+
+## 支持平台
+
+- 钉钉 (DingTalk) - Stream 模式，无需公网 IP
+- Telegram - Polling 模式
 
 ## 项目目标
 

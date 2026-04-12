@@ -3,12 +3,25 @@ import os
 
 class Settings:
     def __init__(self):
+        # Telegram
         self.telegram_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
         self.telegram_user_id = int(os.getenv("TELEGRAM_USER_ID", "0"))
+
+        # DingTalk
+        self.dingtalk_client_id = os.getenv("DINGTALK_CLIENT_ID", "")
+        self.dingtalk_client_secret = os.getenv("DINGTALK_CLIENT_SECRET", "")
+
+        # Proxy
         self.https_proxy = os.getenv("HTTPS_PROXY", "")
+
+        # Claude Code
         self.claude_path = os.getenv("CLAUDE_PATH", "claude")
         self.default_project_dir = os.getenv("DEFAULT_PROJECT_DIR", "/root/projects")
+
+        # Message
         self.max_message_length = int(os.getenv("MAX_MESSAGE_LENGTH", "4000"))
+
+        # Execution
         self.default_mode = os.getenv("DEFAULT_MODE", "auto")
 
 
