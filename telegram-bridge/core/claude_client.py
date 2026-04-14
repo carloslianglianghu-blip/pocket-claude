@@ -9,17 +9,19 @@ class ClaudeClient:
         self.claude_path = claude_path
         self.working_dir = working_dir or os.getcwd()
 
-    def _build_command(self, prompt, session_id=None):
-        cmd = [self.claude_path, "--print"]
-        if session_id:
-            cmd.extend(["--session-id", session_id])
+    def _build_command(self, prompt, continue_session=False):
+        cmd = [self.claude_path, "--print", "--permission-mode", "acceptEdits"]
+        if continue_session:
+            cmd.append("--continue")
         cmd.append(prompt)
         return cmd
 
-    async def execute(self, prompt, session_id=None, timeout=300):
+    async def execute(self, prompt, continue_session=False, timeout=300):
         """执行 Claude Code 命令，返回输出文本"""
-        cmd = self._build_command(prompt, session_id)
+        cmd = self._build_command(prompt, continue_session)
         env = os.environ.copy()
+        # 确保 PATH 包含常用路径
+        env["PATH"] = "/usr/bin:/usr/local/bin:" + env.get("PATH", "")
 
         try:
             process = await asyncio.create_subprocess_exec(
@@ -51,9 +53,9 @@ class ClaudeClient:
         except Exception as e:
             return "[错误] {}".format(str(e))
 
-    async def execute_stream(self, prompt, session_id=None, timeout=300):
+    async def execute_stream(self, prompt, continue_session=False, timeout=300):
         """执行并实时产出输出（后续用于进度追踪）"""
-        cmd = self._build_command(prompt, session_id)
+        cmd = self._build_command(prompt, continue_session)
         env = os.environ.copy()
 
         try:

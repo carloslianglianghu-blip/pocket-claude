@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import asyncio
 import logging
-from dingtalk_stream import AckMessage
+import uuid
 import dingtalk_stream
 
 from config.settings import settings
@@ -28,13 +28,14 @@ class DingTalkEventHandler(dingtalk_stream.EventHandler):
         """处理事件"""
         event_type = event.event_type
         logger.info(f"收到事件: {event_type}")
-        return AckMessage.SUCCESS
+        return dingtalk_stream.AckMessage.STATUS_OK
 
 
-class DingTalkMessageHandler(dingtalk_stream.ChatMessageHandler):
+class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
     """处理钉钉消息"""
 
     def __init__(self, session_manager: SessionManager, claude_client: ClaudeClient):
+        super().__init__()
         self.session_manager = session_manager
         self.claude_client = claude_client
 
@@ -42,27 +43,23 @@ class DingTalkMessageHandler(dingtalk_stream.ChatMessageHandler):
         """处理消息"""
         try:
             message = callback.data
-            content = dingtalk_stream.ChatMessage.from_dict(message)
+            chatbot_msg = dingtalk_stream.ChatbotMessage.from_dict(message)
 
             # 获取发送者信息
-            sender_nick = content.sender_nick or "用户"
-            sender_id = content.sender_id
-            message_type = content.message_type
+            sender_nick = chatbot_msg.sender_nick or "用户"
+            sender_id = chatbot_msg.sender_id
 
-            logger.info(f"收到消息: type={message_type}, sender={sender_nick}")
+            logger.info(f"收到消息: sender={sender_nick}")
 
-            # 只处理文本消息
-            if message_type not in ["text"]:
-                return AckMessage.SUCCESS
-
-            # 获取消息内容
-            if hasattr(content, 'text') and content.text:
-                user_text = content.text.content.strip()
-            else:
-                return AckMessage.SUCCESS
+            # 获取文本内容
+            user_text = ""
+            if chatbot_msg.text and chatbot_msg.text.content:
+                user_text = chatbot_msg.text.content.strip()
 
             if not user_text:
-                return AckMessage.SUCCESS
+                return dingtalk_stream.AckMessage.STATUS_OK, "no text"
+
+            logger.info(f"消息内容: {user_text}")
 
             # 处理命令
             if user_text.startswith("/"):
@@ -70,13 +67,16 @@ class DingTalkMessageHandler(dingtalk_stream.ChatMessageHandler):
             else:
                 reply = await self._handle_message(user_text, sender_id)
 
-            # 发送回复
-            await self._send_reply(content, reply)
+            # 发送回复（分片）
+            chunks = split_message(reply)
+            for chunk in chunks:
+                self.reply_text(chunk, chatbot_msg)
+
+            return dingtalk_stream.AckMessage.STATUS_OK, "ok"
 
         except Exception as e:
             logger.error(f"处理消息失败: {e}", exc_info=True)
-
-        return AckMessage.SUCCESS
+            return dingtalk_stream.AckMessage.STATUS_OK, "error"
 
     async def _handle_command(self, command: str, sender_id: str) -> str:
         """处理命令"""
@@ -133,7 +133,7 @@ class DingTalkMessageHandler(dingtalk_stream.ChatMessageHandler):
             self.session_manager.clear()
             return "✅ 会话已清空"
 
-        elif cmd.startswith("/project"):
+        elif command.strip().lower().startswith("/project"):
             args = command.strip().split(maxsplit=1)
             if len(args) == 1:
                 return f"📂 当前目录: {session.working_dir}"
@@ -145,7 +145,7 @@ class DingTalkMessageHandler(dingtalk_stream.ChatMessageHandler):
                     return f"❌ 目录不存在: {new_path}"
                 session.working_dir = new_path
                 session.history = []
-                session.session_id = None
+                session.status = "idle"
                 return f"✅ 已切换目录: {new_path}"
 
         else:
@@ -161,19 +161,13 @@ class DingTalkMessageHandler(dingtalk_stream.ChatMessageHandler):
         session.add_message("user", text)
 
         # 执行 Claude Code
-        result = await self.claude_client.execute(text, session_id=session.session_id)
+        result = await self.claude_client.execute(text, continue_session=session.has_history)
 
         session.add_message("assistant", result)
         session.status = "completed"
+        self.session_manager._save(session)
 
         return result
-
-    async def _send_reply(self, content, reply_text: str):
-        """发送回复消息"""
-        # 分片发送
-        chunks = split_message(reply_text)
-        for chunk in chunks:
-            await self.reply_message(content, chunk)
 
 
 async def main():
@@ -199,16 +193,19 @@ async def main():
 
     # 创建客户端
     client = dingtalk_stream.DingTalkStreamClient(
-        client_id=settings.dingtalk_client_id,
-        client_secret=settings.dingtalk_client_secret
+        dingtalk_stream.Credential(
+            client_id=settings.dingtalk_client_id,
+            client_secret=settings.dingtalk_client_secret
+        )
     )
 
     # 注册处理器
     client.register_all_event_handler(
         DingTalkEventHandler(session_manager)
     )
-    client.register_chat_message_handler(
-        DingTalkMessageHandler(session_manager, claude_client)
+    client.register_callback_handler(
+        dingtalk_stream.ChatbotMessage.TOPIC,
+        DingTalkChatbotHandler(session_manager, claude_client)
     )
 
     print("钉钉机器人启动中...")

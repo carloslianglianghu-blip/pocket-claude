@@ -1,11 +1,18 @@
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# 加载 .env 文件
+_env_file = Path(__file__).parent.parent / ".env"
+load_dotenv(_env_file)
 
 
 class Settings:
     def __init__(self):
         # Telegram
         self.telegram_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-        self.telegram_user_id = int(os.getenv("TELEGRAM_USER_ID", "0"))
+        user_id_str = os.getenv("TELEGRAM_USER_ID", "0")
+        self.telegram_user_id = int(user_id_str) if user_id_str else 0
 
         # DingTalk
         self.dingtalk_client_id = os.getenv("DINGTALK_CLIENT_ID", "")

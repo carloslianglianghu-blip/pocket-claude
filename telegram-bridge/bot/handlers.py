@@ -158,10 +158,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         working_dir=session.working_dir
     )
 
-    result = await client.execute(user_text, session_id=session.session_id)
+    result = await client.execute(user_text, continue_session=session.has_history)
 
     session.add_message("assistant", result)
     session.status = "completed"
+    session_manager._save(session)  # 持久化
 
     # 发送结果（自动分片）
     chunks = split_message(result)
