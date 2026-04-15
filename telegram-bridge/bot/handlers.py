@@ -83,27 +83,25 @@ async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_user(update.effective_user.id):
         return
 
-    session = session_manager.get_active()
-    if not session:
-        session = session_manager.create(settings.default_project_dir)
-
     args = context.args
     if not args:
-        await update.message.reply_text("📂 当前目录: {}".format(session.working_dir))
+        session = session_manager.get_active()
+        current_dir = session.working_dir if session else session_manager.default_project_dir
+        await update.message.reply_text("📂 当前目录: {}".format(current_dir))
         return
 
     new_path = args[0]
     if new_path.startswith("~"):
         new_path = os.path.expanduser(new_path)
 
-    if not os.path.isdir(new_path):
-        await update.message.reply_text("❌ 目录不存在: {}".format(new_path))
+    session, error = session_manager.switch_project(new_path)
+    if error:
+        await update.message.reply_text("❌ {}".format(error))
         return
 
-    session.working_dir = new_path
-    session.history = []
-    session.session_id = None
-    await update.message.reply_text("✅ 已切换目录: {}".format(new_path))
+    await update.message.reply_text("✅ 已切换目录: {}\n📝 会话ID: {}\n💬 对话轮数: {}".format(
+        session.working_dir, session.id, len(session.history)
+    ))
 
 
 async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -144,7 +142,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_text = update.message.text
     session = session_manager.get_active()
     if not session:
-        session = session_manager.create(settings.default_project_dir)
+        session = session_manager.create(session_manager.default_project_dir)
 
     session.status = "running"
     session.add_message("user", user_text)
@@ -152,13 +150,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # 发送"执行中"提示
     await update.message.reply_text("⏳ 正在执行...")
 
-    # 调用 Claude Code
-    client = ClaudeClient(
-        claude_path=settings.claude_path,
+    # 调用 Claude Code，传入当前会话的工作目录
+    client = ClaudeClient(claude_path=settings.claude_path)
+
+    result = await client.execute(
+        user_text,
+        continue_session=session.has_history,
         working_dir=session.working_dir
     )
-
-    result = await client.execute(user_text, continue_session=session.has_history)
 
     session.add_message("assistant", result)
     session.status = "completed"

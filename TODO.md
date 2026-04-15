@@ -15,30 +15,30 @@
 
 ## 开发阶段
 
-### Phase 1: MVP - 基础通信 (P0)
+### Phase 1: MVP - 基础通信 (P0) ✅
 
 **目标**: 跑通最小可用流程
 
-- [ ] ECS 配置代理
-- [ ] 创建 Telegram Bot (BotFather)
-- [ ] 项目初始化 (Python + python-telegram-bot)
-- [ ] 基础命令处理 (`/start`, `/help`)
-- [ ] Claude Code CLI 调用封装
-- [ ] 消息收发闭环 (用户消息 → Claude → 返回用户)
-- [ ] 长消息分片处理
+- [x] 项目初始化 (Python + python-telegram-bot)
+- [x] 基础命令处理 (`/start`, `/help`)
+- [x] Claude Code CLI 调用封装
+- [x] 消息收发闭环 (用户消息 → Claude → 返回用户)
+- [x] 长消息分片处理
+- [ ] ECS 配置代理 (运维)
+- [ ] 创建 Telegram Bot (运维)
 
-**验收标准**: 发送 "hello" 能收到 Claude 的回复
+**验收标准**: ✅ 发送 "hello" 能收到 Claude 的回复
 
-### Phase 2: 会话管理 (P0)
+### Phase 2: 会话管理 (P0) ✅
 
 **目标**: 支持多轮对话
 
-- [ ] 会话上下文维护
-- [ ] `/clear` 清空会话
-- [ ] `/project <path>` 切换工作目录
-- [ ] 会话持久化 (可选)
+- [x] 会话上下文维护 (session_id 正确传递给 Claude CLI)
+- [x] `/clear` 清空会话
+- [x] `/project <path>` 切换工作目录
+- [x] 会话持久化 (JSON 文件存储)
 
-**验收标准**: 可以连续对话，Claude 记得上下文
+**验收标准**: ✅ 可以连续对话，Claude 记得上下文
 
 ### Phase 3: 任务控制 (P1)
 

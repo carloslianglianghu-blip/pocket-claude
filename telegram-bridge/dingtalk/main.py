@@ -136,17 +136,19 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         elif command.strip().lower().startswith("/project"):
             args = command.strip().split(maxsplit=1)
             if len(args) == 1:
-                return f"📂 当前目录: {session.working_dir}"
+                # 显示当前目录
+                session = self.session_manager.get_active()
+                current_dir = session.working_dir if session else self.session_manager.default_project_dir
+                return f"📂 当前目录: {current_dir}"
             else:
+                # 切换目录
                 new_path = args[1].strip()
                 if new_path.startswith("~"):
                     new_path = os.path.expanduser(new_path)
-                if not os.path.isdir(new_path):
-                    return f"❌ 目录不存在: {new_path}"
-                session.working_dir = new_path
-                session.history = []
-                session.status = "idle"
-                return f"✅ 已切换目录: {new_path}"
+                session, error = self.session_manager.switch_project(new_path)
+                if error:
+                    return f"❌ {error}"
+                return f"✅ 已切换目录: {session.working_dir}\n📝 会话ID: {session.id}\n💬 对话轮数: {len(session.history)}"
 
         else:
             return f"未知命令: {command}\n发送 /help 查看帮助"
@@ -155,13 +157,17 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         """处理普通消息"""
         session = self.session_manager.get_active()
         if not session:
-            session = self.session_manager.create(settings.default_project_dir)
+            session = self.session_manager.create(self.session_manager.default_project_dir)
 
         session.status = "running"
         session.add_message("user", text)
 
-        # 执行 Claude Code
-        result = await self.claude_client.execute(text, continue_session=session.has_history)
+        # 执行 Claude Code，传入当前会话的工作目录
+        result = await self.claude_client.execute(
+            text,
+            continue_session=session.has_history,
+            working_dir=session.working_dir
+        )
 
         session.add_message("assistant", result)
         session.status = "completed"

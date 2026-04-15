@@ -7,7 +7,7 @@ class ClaudeClient:
 
     def __init__(self, claude_path="claude", working_dir=None):
         self.claude_path = claude_path
-        self.working_dir = working_dir or os.getcwd()
+        self.default_working_dir = working_dir or os.getcwd()
 
     def _build_command(self, prompt, continue_session=False):
         cmd = [self.claude_path, "--print", "--permission-mode", "acceptEdits"]
@@ -16,8 +16,9 @@ class ClaudeClient:
         cmd.append(prompt)
         return cmd
 
-    async def execute(self, prompt, continue_session=False, timeout=300):
+    async def execute(self, prompt, continue_session=False, working_dir=None, timeout=300):
         """执行 Claude Code 命令，返回输出文本"""
+        cwd = working_dir or self.default_working_dir
         cmd = self._build_command(prompt, continue_session)
         env = os.environ.copy()
         # 确保 PATH 包含常用路径
@@ -28,7 +29,7 @@ class ClaudeClient:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=self.working_dir,
+                cwd=cwd,
                 env=env,
             )
             try:
@@ -53,8 +54,9 @@ class ClaudeClient:
         except Exception as e:
             return "[错误] {}".format(str(e))
 
-    async def execute_stream(self, prompt, continue_session=False, timeout=300):
+    async def execute_stream(self, prompt, continue_session=False, working_dir=None, timeout=300):
         """执行并实时产出输出（后续用于进度追踪）"""
+        cwd = working_dir or self.default_working_dir
         cmd = self._build_command(prompt, continue_session)
         env = os.environ.copy()
 
@@ -63,7 +65,7 @@ class ClaudeClient:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                cwd=self.working_dir,
+                cwd=cwd,
                 env=env,
             )
 
