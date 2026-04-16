@@ -8,12 +8,23 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
 from config.settings import settings
-from core.claude_client import ClaudeClient
+from core.claude_client import ClaudeClient, NodeEvent, NodeType
 from core.session import SessionManager
+from core.task import task_manager, TaskStatus
+from core.single_instance import SingleInstance
 from bot.messages import split_message
 
+# 存储待发送的通知队列（用于异步发送）
+notification_queue = []
+
 # 全局会话管理器
-session_manager = SessionManager(settings.default_project_dir)
+session_manager = SessionManager(settings.default_project_dir, platform="telegram")
+
+# Claude 客户端（带任务管理）
+claude_client = ClaudeClient(
+    claude_path=settings.claude_path,
+    task_manager=task_manager
+)
 
 
 def check_user(user_id):
@@ -29,10 +40,12 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("未授权的用户")
         return
 
-    # 创建默认会话
     session = session_manager.get_active()
     if not session:
-        session = session_manager.create(settings.default_project_dir)
+        await update.message.reply_text(
+            "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
+        )
+        return
 
     welcome = """🤖 Claude Code Telegram Bridge 已启动
 
@@ -46,7 +59,9 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 /help - 帮助信息
 /project [path] - 查看或切换工作目录
 /clear - 清空当前会话
-/status - 查看状态
+/status - 查看会话状态
+/stop - 终止当前任务
+/logs - 查看任务输出日志
 """.format(session.working_dir, session.id)
 
     await update.message.reply_text(welcome)
@@ -70,6 +85,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 会话管理:
   /clear - 清空当前对话上下文
   /status - 显示会话状态
+  /stop - 终止当前任务
+  /logs - 查看任务输出日志
 
 使用方式:
   直接发送文本消息，Claude Code 会执行并返回结果。
@@ -125,13 +142,94 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ 没有活跃会话，使用 /start 创建")
         return
 
-    status_text = """📊 会话状态
-会话ID: {}
-工作目录: {}
-状态: {}
-对话轮数: {}
-""".format(session.id, session.working_dir, session.status, len(session.history))
-    await update.message.reply_text(status_text)
+    # 获取任务信息
+    task = task_manager.get_session_task(session.id)
+
+    status_emoji = {"idle": "💤", "running": "⏳", "completed": "✅", "error": "❌"}
+
+    lines = [
+        "📊 会话状态",
+        "会话ID: {}".format(session.id),
+        "工作目录: {}".format(session.working_dir),
+        "状态: {} {}".format(status_emoji.get(session.status, ""), session.status),
+        "对话轮数: {}".format(len(session.history)),
+    ]
+
+    if task:
+        lines.append("")
+        lines.append("📋 当前任务")
+        lines.append("任务ID: {}".format(task.id))
+        lines.append("任务状态: {}".format(task.status.value))
+        lines.append("指令: {}".format(task.prompt[:50]))
+        if task.duration is not None:
+            lines.append("执行时间: {:.1f}s".format(task.duration))
+        if task.output_lines:
+            lines.append("输出行数: {}".format(len(task.output_lines)))
+
+    await update.message.reply_text("\n".join(lines))
+
+
+async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """处理 /stop 命令 - 终止当前任务"""
+    if not check_user(update.effective_user.id):
+        return
+
+    session = session_manager.get_active()
+    if not session:
+        await update.message.reply_text("❌ 没有活跃会话")
+        return
+
+    task = task_manager.get_session_task(session.id)
+    if not task or not task.is_running:
+        await update.message.reply_text("❌ 没有正在运行的任务")
+        return
+
+    success = await task_manager.stop(task.id)
+    if success:
+        session.status = "idle"
+        session_manager._save(session)
+        await update.message.reply_text("✅ 任务已终止\n⏱ 执行时间: {:.1f}s\n📝 输出行数: {}".format(
+            task.duration or 0, len(task.output_lines)
+        ))
+    else:
+        await update.message.reply_text("❌ 终止任务失败")
+
+
+async def cmd_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """处理 /logs 命令 - 查看任务输出"""
+    if not check_user(update.effective_user.id):
+        return
+
+    session = session_manager.get_active()
+    if not session:
+        await update.message.reply_text("❌ 没有活跃会话")
+        return
+
+    task = task_manager.get_session_task(session.id)
+    if not task:
+        await update.message.reply_text("❌ 没有任务记录")
+        return
+
+    # 获取参数：显示行数
+    n = 20
+    if context.args:
+        try:
+            n = int(context.args[0])
+        except ValueError:
+            pass
+
+    logs = task.get_recent_output(n)
+    header = "📋 任务日志 (最近 {} 行)\n任务ID: {}\n状态: {}\n".format(
+        n, task.id, task.status.value
+    )
+    if task.duration is not None:
+        header += "执行时间: {:.1f}s\n".format(task.duration)
+    header += "---"
+
+    text = header + "\n" + logs
+    chunks = split_message(text)
+    for chunk in chunks:
+        await update.message.reply_text(chunk)
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -142,25 +240,52 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_text = update.message.text
     session = session_manager.get_active()
     if not session:
-        session = session_manager.create(session_manager.default_project_dir)
+        await update.message.reply_text(
+            "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
+        )
+        return
+
+    # 检查是否有正在运行的任务
+    current_task = task_manager.get_session_task(session.id)
+    if current_task and current_task.is_running:
+        await update.message.reply_text(
+            "⏳ 有任务正在执行中...\n"
+            "任务ID: {}\n"
+            "执行时间: {:.1f}s\n"
+            "使用 /stop 终止，或 /logs 查看输出".format(
+                current_task.id, current_task.duration or 0
+            )
+        )
+        return
 
     session.status = "running"
     session.add_message("user", user_text)
 
     # 发送"执行中"提示
-    await update.message.reply_text("⏳ 正在执行...")
+    status_msg = await update.message.reply_text("⏳ 正在执行...")
 
-    # 调用 Claude Code，传入当前会话的工作目录
-    client = ClaudeClient(claude_path=settings.claude_path)
+    # 定义关键节点通知回调
+    async def node_callback(node_event: NodeEvent):
+        """关键节点回调 - 发送通知"""
+        notification = node_event.to_notification()
+        if notification:
+            try:
+                await status_msg.edit_text(notification)
+            except Exception:
+                # 如果编辑失败，发送新消息
+                await update.message.reply_text(notification)
 
-    result = await client.execute(
+    # 调用 Claude Code，传入关键节点回调
+    task, result = await claude_client.execute_with_task(
         user_text,
+        session_id=session.id,
         continue_session=session.has_history,
-        working_dir=session.working_dir
+        working_dir=session.working_dir,
+        node_callback=node_callback
     )
 
     session.add_message("assistant", result)
-    session.status = "completed"
+    session.status = "idle"
     session_manager._save(session)  # 持久化
 
     # 发送结果（自动分片）
@@ -171,8 +296,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     """启动 Bot"""
+    # 单实例保护
+    instance = SingleInstance("telegram")
+    if not instance.acquire():
+        print("错误: Telegram Bot 已在运行中，请勿重复启动")
+        return
+
     if not settings.telegram_bot_token:
         print("错误: 请设置 TELEGRAM_BOT_TOKEN 环境变量")
+        instance.release()
         return
 
     # 设置代理
@@ -189,12 +321,17 @@ def main():
     app.add_handler(CommandHandler("project", cmd_project))
     app.add_handler(CommandHandler("clear", cmd_clear))
     app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("stop", cmd_stop))
+    app.add_handler(CommandHandler("logs", cmd_logs))
 
     # 注册消息处理器
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     print("Bot 启动中...")
-    app.run_polling()
+    try:
+        app.run_polling()
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":
