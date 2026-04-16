@@ -7,12 +7,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import asyncio
 import logging
-import uuid
 import dingtalk_stream
 
 from config.settings import settings
-from core.claude_client import ClaudeClient
+from core.claude_client import ClaudeClient, NodeEvent, NodeType
 from core.session import SessionManager
+from core.task import task_manager, TaskStatus
+from core.single_instance import SingleInstance
 from bot.messages import split_message
 
 logger = logging.getLogger(__name__)
@@ -80,11 +81,36 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 
     async def _handle_command(self, command: str, sender_id: str) -> str:
         """处理命令"""
+        cmd = command.strip().lower()
+
+        # /project 命令不需要活跃会话
+        if cmd.startswith("/project"):
+            args = command.strip().split(maxsplit=1)
+            if len(args) == 1:
+                # 显示当前目录
+                session = self.session_manager.get_active()
+                current_dir = session.working_dir if session else "暂未选择"
+                logger.info(f"[PROJECT] 查询当前目录: active_working_dir={self.session_manager.active_working_dir}, result={current_dir}")
+                return f"📂 当前目录: {current_dir}"
+            else:
+                # 切换目录
+                new_path = args[1].strip()
+                raw_path = new_path
+                if new_path.startswith("~"):
+                    new_path = os.path.expanduser(new_path)
+                logger.info(f"[PROJECT] 切换请求: raw_path={raw_path}, expanded={new_path}, abs={os.path.abspath(new_path)}")
+                session, error = self.session_manager.switch_project(new_path)
+                if error:
+                    return f"❌ {error}"
+                logger.info(f"[PROJECT] 切换结果: session_id={session.id}, session.working_dir={session.working_dir}")
+                logger.info(f"[PROJECT] active_working_dir={self.session_manager.active_working_dir}")
+                logger.debug(f"[PROJECT] project_sessions={self.session_manager.project_sessions}")
+                return f"✅ 已切换目录: {session.working_dir}\n📝 会话ID: {session.id}\n💬 对话轮数: {len(session.history)}"
+
+        # 其他命令需要活跃会话
         session = self.session_manager.get_active()
         if not session:
-            session = self.session_manager.create(settings.default_project_dir)
-
-        cmd = command.strip().lower()
+            return "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
 
         if cmd in ["/start", "/开始"]:
             return f"""🤖 Claude Code 钉钉助手已启动
@@ -100,6 +126,8 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 /project [path] - 查看或切换工作目录
 /clear - 清空当前会话
 /status - 查看状态
+/stop - 终止当前任务
+/logs - 查看任务输出日志
 """
 
         elif cmd in ["/help", "/帮助"]:
@@ -116,39 +144,64 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 会话管理:
   /clear - 清空对话上下文
   /status - 显示会话状态
+  /stop - 终止当前任务
+  /logs - 查看任务输出日志
 
 使用方式:
   直接发送文本消息，Claude Code 会执行并返回结果。
 """
 
         elif cmd in ["/status", "/状态"]:
-            return f"""📊 会话状态
-会话ID: {session.id}
-工作目录: {session.working_dir}
-状态: {session.status}
-对话轮数: {len(session.history)}
-"""
+            task = task_manager.get_session_task(session.id)
+            lines = [
+                "📊 会话状态",
+                f"会话ID: {session.id}",
+                f"工作目录: {session.working_dir}",
+                f"状态: {session.status}",
+                f"对话轮数: {len(session.history)}"
+            ]
+            if task:
+                lines.append("")
+                lines.append("📋 当前任务")
+                lines.append(f"任务ID: {task.id}")
+                lines.append(f"任务状态: {task.status.value}")
+                lines.append(f"指令: {task.prompt[:50]}")
+                if task.duration is not None:
+                    lines.append(f"执行时间: {task.duration:.1f}s")
+                if task.output_lines:
+                    lines.append(f"输出行数: {len(task.output_lines)}")
+            return "\n".join(lines)
 
         elif cmd in ["/clear", "/清空"]:
             self.session_manager.clear()
             return "✅ 会话已清空"
 
-        elif command.strip().lower().startswith("/project"):
-            args = command.strip().split(maxsplit=1)
-            if len(args) == 1:
-                # 显示当前目录
-                session = self.session_manager.get_active()
-                current_dir = session.working_dir if session else self.session_manager.default_project_dir
-                return f"📂 当前目录: {current_dir}"
-            else:
-                # 切换目录
-                new_path = args[1].strip()
-                if new_path.startswith("~"):
-                    new_path = os.path.expanduser(new_path)
-                session, error = self.session_manager.switch_project(new_path)
-                if error:
-                    return f"❌ {error}"
-                return f"✅ 已切换目录: {session.working_dir}\n📝 会话ID: {session.id}\n💬 对话轮数: {len(session.history)}"
+        elif cmd in ["/stop", "/终止"]:
+            task = task_manager.get_session_task(session.id)
+            if not task or not task.is_running:
+                return "❌ 没有正在运行的任务"
+            success = await task_manager.stop(task.id)
+            if success:
+                session.status = "idle"
+                self.session_manager._save(session)
+                return f"✅ 任务已终止\n⏱ 执行时间: {task.duration:.1f}s\n📝 输出行数: {len(task.output_lines)}"
+            return "❌ 终止任务失败"
+
+        elif cmd in ["/logs", "/日志"]:
+            task = task_manager.get_session_task(session.id)
+            if not task:
+                return "❌ 没有任务记录"
+            # 解析参数
+            args = command.strip().split()
+            n = 20
+            if len(args) > 1 and args[1].isdigit():
+                n = min(int(args[1]), 100)
+            logs = task.get_recent_output(n)
+            header = f"📋 任务日志 (最近 {n} 行)\n任务ID: {task.id}\n状态: {task.status.value}\n"
+            if task.duration is not None:
+                header += f"执行时间: {task.duration:.1f}s\n"
+            header += "---"
+            return header + "\n" + logs
 
         else:
             return f"未知命令: {command}\n发送 /help 查看帮助"
@@ -156,34 +209,73 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
     async def _handle_message(self, text: str, sender_id: str) -> str:
         """处理普通消息"""
         session = self.session_manager.get_active()
+        logger.info(f"[EXEC] get_active 返回: session_id={session.id if session else None}, working_dir={session.working_dir if session else None}")
+        logger.info(f"[EXEC] active_working_dir={self.session_manager.active_working_dir}")
+        logger.info(f"[EXEC] continue_session={session.has_history if session else False}, history_count={len(session.history) if session else 0}")
         if not session:
-            session = self.session_manager.create(self.session_manager.default_project_dir)
+            return "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
+
+        logger.info(f"执行消息: working_dir={session.working_dir}, session_id={session.id}")
+
+        # 检查是否有正在运行的任务
+        current_task = task_manager.get_session_task(session.id)
+        if current_task and current_task.is_running:
+            return (
+                f"⏳ 有任务正在执行中...\n"
+                f"任务ID: {current_task.id}\n"
+                f"执行时间: {current_task.duration:.1f}s\n"
+                f"使用 /stop 终止，或 /logs 查看输出"
+            )
 
         session.status = "running"
         session.add_message("user", text)
 
-        # 执行 Claude Code，传入当前会话的工作目录
-        result = await self.claude_client.execute(
+        # 收集关键节点通知
+        node_notifications = []
+
+        def node_callback(node_event: NodeEvent):
+            """关键节点回调 - 收集通知文本"""
+            notification = node_event.to_notification()
+            if notification:
+                node_notifications.append(notification)
+                logger.info(f"关键节点: {notification}")
+
+        # 使用任务追踪执行
+        task, result = await self.claude_client.execute_with_task(
             text,
+            session_id=session.id,
             continue_session=session.has_history,
-            working_dir=session.working_dir
+            working_dir=session.working_dir,
+            node_callback=node_callback
         )
 
         session.add_message("assistant", result)
-        session.status = "completed"
+        session.status = "idle"
         self.session_manager._save(session)
+
+        # 如果有关键节点通知，拼接到结果前面
+        if node_notifications:
+            summary = "\n".join(node_notifications)
+            return summary + "\n\n---\n\n" + result
 
         return result
 
 
 async def main():
     """启动钉钉机器人"""
+    # 单实例保护
+    instance = SingleInstance("dingtalk")
+    if not instance.acquire():
+        print("错误: 钉钉机器人已在运行中，请勿重复启动")
+        return
+
     if not settings.dingtalk_client_id or not settings.dingtalk_client_secret:
         print("错误: 请设置 DINGTALK_CLIENT_ID 和 DINGTALK_CLIENT_SECRET 环境变量")
         print("\n获取方式:")
         print("1. 登录钉钉开发者平台: https://open-dev.dingtalk.com")
         print("2. 创建企业内部机器人")
         print("3. 获取 Client ID 和 Client Secret")
+        instance.release()
         return
 
     # 设置代理
@@ -191,10 +283,11 @@ async def main():
         os.environ["HTTPS_PROXY"] = settings.https_proxy
 
     # 初始化
-    session_manager = SessionManager(settings.default_project_dir)
+    session_manager = SessionManager(settings.default_project_dir, platform="dingtalk")
     claude_client = ClaudeClient(
         claude_path=settings.claude_path,
-        working_dir=settings.default_project_dir
+        working_dir=settings.default_project_dir,
+        task_manager=task_manager
     )
 
     # 创建客户端
@@ -215,7 +308,10 @@ async def main():
     )
 
     print("钉钉机器人启动中...")
-    await client.start()
+    try:
+        await client.start()
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":

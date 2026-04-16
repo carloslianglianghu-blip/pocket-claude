@@ -2,10 +2,17 @@ import asyncio
 import json
 import os
 import uuid
+import logging
 
+logger = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "sessions")
 MAPPING_FILE = os.path.join(DATA_DIR, "project_mapping.json")
+
+
+def _get_active_file(platform: str) -> str:
+    """获取 platform 专属的活跃状态文件路径"""
+    return os.path.join(DATA_DIR, f"{platform}_active.json")
 
 
 class Session:
@@ -47,47 +54,59 @@ class Session:
 class SessionManager:
     """会话管理器 - 按项目路径隔离会话"""
 
-    def __init__(self, default_project_dir):
+    def __init__(self, default_project_dir, platform: str = "default"):
         self.sessions = {}  # session_id -> Session
         self.project_sessions = {}  # working_dir -> session_id
         self.active_working_dir = None
         self.default_project_dir = default_project_dir
+        self.platform = platform  # 区分不同平台（telegram/dingtalk）
         os.makedirs(DATA_DIR, exist_ok=True)
         self._load()
 
     def create(self, working_dir=None):
         """创建新会话并关联到项目"""
-        working_dir = working_dir or self.default_project_dir
+        working_dir = os.path.abspath(working_dir or self.default_project_dir)
         session = Session(working_dir=working_dir)
         self.sessions[session.id] = session
         self.project_sessions[working_dir] = session.id
         self.active_working_dir = working_dir
+        logger.info(f"创建新会话: id={session.id}, working_dir={working_dir}")
         self._save(session)
         self._save_mapping()
+        self._save_active()
         return session
 
     def get_active(self):
-        """获取当前活跃项目的会话"""
+        """获取当前活跃项目的会话，无有效会话时返回 None"""
         if self.active_working_dir and self.active_working_dir in self.project_sessions:
             session_id = self.project_sessions[self.active_working_dir]
-            return self.sessions.get(session_id)
-        # 活跃项目无效时，尝试第一个有效项目
-        for working_dir, session_id in self.project_sessions.items():
             session = self.sessions.get(session_id)
             if session:
-                self.active_working_dir = working_dir
                 return session
+            # session 对象丢失，清理映射
+            logger.warning(f"active_working_dir={self.active_working_dir} 对应的 session {session_id} 不存在，清除映射")
+            del self.project_sessions[self.active_working_dir]
+            self.active_working_dir = None
+            self._save_mapping()
+            self._save_active()
+        # 不自动 fallback，返回 None 让调用方处理
         return None
 
     def get_or_create(self, working_dir):
         """获取项目的会话，不存在则创建"""
         working_dir = os.path.abspath(working_dir)
+        logger.info(f"[SESSION] get_or_create: input_dir={working_dir}")
         if working_dir in self.project_sessions:
             session_id = self.project_sessions[working_dir]
+            logger.info(f"[SESSION] 找到已存在会话: session_id={session_id}")
             if session_id in self.sessions:
                 self.active_working_dir = working_dir
-                return self.sessions[session_id]
+                self._save_active()  # 仅更新 platform 专属状态
+                session = self.sessions[session_id]
+                logger.info(f"[SESSION] 返回已存在会话: session_id={session.id}, working_dir={session.working_dir}")
+                return session
         # 项目没有会话，创建新的
+        logger.info(f"[SESSION] 项目无会话，创建新会话")
         return self.create(working_dir)
 
     def switch_project(self, working_dir):
@@ -97,6 +116,8 @@ class SessionManager:
         working_dir = os.path.abspath(working_dir)
         session = self.get_or_create(working_dir)
         self.active_working_dir = working_dir
+        self._save_active()  # 仅更新 platform 专属状态
+        logger.info(f"切换项目: working_dir={working_dir}, session_id={session.id}")
         return session, None
 
     def clear(self):
@@ -119,10 +140,17 @@ class SessionManager:
             json.dump(session.to_dict(), f, ensure_ascii=False, indent=2)
 
     def _save_mapping(self):
-        """保存项目-会话映射"""
+        """保存项目-会话映射（所有进程共享）"""
         with open(MAPPING_FILE, "w", encoding="utf-8") as f:
             json.dump({
-                "project_sessions": self.project_sessions,
+                "project_sessions": self.project_sessions
+            }, f, ensure_ascii=False, indent=2)
+
+    def _save_active(self):
+        """保存 platform 专属的活跃项目状态"""
+        active_file = _get_active_file(self.platform)
+        with open(active_file, "w", encoding="utf-8") as f:
+            json.dump({
                 "active_working_dir": self.active_working_dir
             }, f, ensure_ascii=False, indent=2)
 
@@ -131,17 +159,23 @@ class SessionManager:
         # 先加载所有会话文件到 sessions dict
         if os.path.isdir(DATA_DIR):
             for filename in os.listdir(DATA_DIR):
-                if not filename.endswith(".json") or filename == "project_mapping.json":
+                # 跳过非 session 文件
+                if not filename.endswith(".json"):
+                    continue
+                if filename in ("project_mapping.json", f"{self.platform}_active.json"):
+                    continue
+                if filename.endswith("_active.json"):  # 其他平台的 active 文件
                     continue
                 try:
                     with open(os.path.join(DATA_DIR, filename), "r", encoding="utf-8") as f:
                         data = json.load(f)
                     session = Session.from_dict(data)
                     self.sessions[session.id] = session
-                except Exception:
-                    pass
+                    logger.debug(f"加载 session: id={session.id}, working_dir={session.working_dir}")
+                except Exception as e:
+                    logger.warning(f"加载 session 文件失败: {filename}, {e}")
 
-        # 加载映射文件，优先使用保存的映射关系
+        # 加载共享的项目-会话映射
         if os.path.exists(MAPPING_FILE):
             try:
                 with open(MAPPING_FILE, "r", encoding="utf-8") as f:
@@ -152,22 +186,30 @@ class SessionManager:
                 for working_dir, session_id in saved_mapping.items():
                     if session_id in self.sessions:
                         valid_mapping[working_dir] = session_id
+                    else:
+                        logger.warning(f"映射中的 session {session_id} 不存在，跳过")
                 self.project_sessions = valid_mapping
-                self.active_working_dir = mapping.get("active_working_dir")
-            except Exception:
-                pass
+                logger.info(f"加载映射: project_sessions={self.project_sessions}")
+            except Exception as e:
+                logger.warning(f"加载映射文件失败: {e}")
 
-        # 为没有映射的 session 补充映射（按文件名排序，选最新的）
+        # 加载 platform 专属的活跃项目
+        active_file = _get_active_file(self.platform)
+        if os.path.exists(active_file):
+            try:
+                with open(active_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.active_working_dir = data.get("active_working_dir")
+                logger.info(f"加载 {self.platform} 活跃项目: {self.active_working_dir}")
+            except Exception as e:
+                logger.warning(f"加载活跃项目文件失败: {e}")
+
+        # 为没有映射的 session 补充映射
         for session_id, session in sorted(self.sessions.items(), key=lambda x: x[0]):
             if session.working_dir and session.working_dir not in self.project_sessions:
                 self.project_sessions[session.working_dir] = session_id
+                logger.info(f"补充映射: {session.working_dir} -> {session_id}")
 
-        # 如果没有活跃项目，设置默认
-        if not self.active_working_dir or self.active_working_dir not in self.project_sessions:
-            if self.project_sessions:
-                self.active_working_dir = list(self.project_sessions.keys())[0]
-            else:
-                self.active_working_dir = self.default_project_dir
-
-        # 保存修正后的映射
+        # 保存映射（不含 active_working_dir）
         self._save_mapping()
+        logger.info(f"SessionManager 初始化完成: platform={self.platform}, active_working_dir={self.active_working_dir}")
