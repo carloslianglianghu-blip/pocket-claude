@@ -59,6 +59,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 /help - 帮助信息
 /projects - 列出所有项目
 /project [编号或路径] - 切换工作目录
+/mode [auto|safe] - 查看或切换执行模式
 /clear - 清空当前会话
 /status - 查看会话状态
 /stop - 终止当前任务
@@ -84,6 +85,11 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
   /project - 显示当前工作目录
   /project <编号> - 按编号切换项目
   /project <路径> - 切换到新目录
+
+执行模式:
+  /mode - 显示当前执行模式
+  /mode auto - 自动模式（跳过所有确认）
+  /mode safe - 安全模式（自动接受编辑）
 
 会话管理:
   /clear - 清空当前对话上下文
@@ -164,6 +170,38 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ 没有活跃会话")
 
 
+MODE_DESCRIPTIONS = {
+    "auto": "自动模式 - 跳过所有权限确认 (bypassPermissions)",
+    "safe": "安全模式 - 自动接受编辑，其他需确认 (acceptEdits)",
+}
+
+
+async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """处理 /mode 命令 - 查看或切换执行模式"""
+    if not check_user(update.effective_user.id):
+        return
+
+    session = session_manager.get_active()
+    if not session:
+        await update.message.reply_text("❌ 没有活跃会话")
+        return
+
+    args = context.args
+    if not args:
+        desc = MODE_DESCRIPTIONS.get(session.execution_mode, session.execution_mode)
+        await update.message.reply_text("🔧 当前执行模式: {}\n{}".format(session.execution_mode, desc))
+        return
+
+    mode = args[0].lower()
+    if mode not in MODE_DESCRIPTIONS:
+        await update.message.reply_text("❌ 未知模式: {}\n可选: auto, safe".format(mode))
+        return
+
+    session.execution_mode = mode
+    session_manager._save(session)
+    await update.message.reply_text("✅ 执行模式已切换为: {}\n{}".format(mode, MODE_DESCRIPTIONS[mode]))
+
+
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /status 命令"""
     if not check_user(update.effective_user.id):
@@ -184,6 +222,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "会话ID: {}".format(session.id),
         "工作目录: {}".format(session.working_dir),
         "状态: {} {}".format(status_emoji.get(session.status, ""), session.status),
+        "执行模式: {}".format(session.execution_mode),
         "对话轮数: {}".format(len(session.history)),
     ]
 
@@ -313,6 +352,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         session_id=session.id,
         continue_session=session.has_history,
         working_dir=session.working_dir,
+        execution_mode=session.execution_mode,
         node_callback=node_callback
     )
 
@@ -352,6 +392,7 @@ def main():
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("project", cmd_project))
     app.add_handler(CommandHandler("projects", cmd_projects))
+    app.add_handler(CommandHandler("mode", cmd_mode))
     app.add_handler(CommandHandler("clear", cmd_clear))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("stop", cmd_stop))

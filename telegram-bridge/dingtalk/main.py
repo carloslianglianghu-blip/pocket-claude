@@ -147,6 +147,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 /help - 帮助信息
 /project [编号或路径] - 切换工作目录
 /projects - 列出所有项目
+/mode [auto|safe] - 查看或切换执行模式
 /clear - 清空当前会话
 /status - 查看状态
 /stop - 终止当前任务
@@ -166,6 +167,11 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
   /project <编号> - 按编号切换项目
   /project <路径> - 切换到新目录
 
+执行模式:
+  /mode - 显示当前执行模式
+  /mode auto - 自动模式（跳过所有确认）
+  /mode safe - 安全模式（自动接受编辑）
+
 会话管理:
   /clear - 清空对话上下文
   /status - 显示会话状态
@@ -183,6 +189,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
                 f"会话ID: {session.id}",
                 f"工作目录: {session.working_dir}",
                 f"状态: {session.status}",
+                f"执行模式: {session.execution_mode}",
                 f"对话轮数: {len(session.history)}"
             ]
             if task:
@@ -227,6 +234,22 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
                 header += f"执行时间: {task.duration:.1f}s\n"
             header += "---"
             return header + "\n" + logs
+
+        elif cmd.startswith("/mode"):
+            mode_descriptions = {
+                "auto": "自动模式 - 跳过所有权限确认 (bypassPermissions)",
+                "safe": "安全模式 - 自动接受编辑，其他需确认 (acceptEdits)",
+            }
+            args = command.strip().split(maxsplit=1)
+            if len(args) == 1:
+                desc = mode_descriptions.get(session.execution_mode, session.execution_mode)
+                return f"🔧 当前执行模式: {session.execution_mode}\n{desc}"
+            mode = args[1].strip().lower()
+            if mode not in mode_descriptions:
+                return f"❌ 未知模式: {mode}\n可选: auto, safe"
+            session.execution_mode = mode
+            self.session_manager._save(session)
+            return f"✅ 执行模式已切换为: {mode}\n{mode_descriptions[mode]}"
 
         else:
             return f"未知命令: {command}\n发送 /help 查看帮助"
@@ -288,6 +311,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             session_id=session.id,
             continue_session=session.has_history,
             working_dir=session.working_dir,
+            execution_mode=session.execution_mode,
             node_callback=node_callback
         )
 

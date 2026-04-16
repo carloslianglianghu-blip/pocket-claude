@@ -78,8 +78,15 @@ class ClaudeClient:
         self.default_working_dir = working_dir or os.getcwd()
         self.task_manager = task_manager
 
-    def _build_command(self, prompt, continue_session=False, stream_json=False):
-        cmd = [self.claude_path, "--print", "--permission-mode", "acceptEdits"]
+    # execution_mode -> permission-mode 映射
+    PERMISSION_MODES = {
+        "auto": "bypassPermissions",
+        "safe": "acceptEdits",
+    }
+
+    def _build_command(self, prompt, continue_session=False, stream_json=False, execution_mode="safe"):
+        permission_mode = self.PERMISSION_MODES.get(execution_mode, "acceptEdits")
+        cmd = [self.claude_path, "--print", "--permission-mode", permission_mode]
         if stream_json:
             cmd.extend(["--output-format", "stream-json", "--verbose"])
         if continue_session:
@@ -230,6 +237,7 @@ class ClaudeClient:
         continue_session: bool = False,
         working_dir: str = None,
         timeout: int = 300,
+        execution_mode: str = "safe",
         progress_callback=None,
         node_callback: Optional[Callable[[NodeEvent], None]] = None
     ) -> tuple:
@@ -242,6 +250,7 @@ class ClaudeClient:
             continue_session: 是否继续会话
             working_dir: 工作目录
             timeout: 超时时间
+            execution_mode: 执行模式 (auto/safe)
             progress_callback: 进度回调函数 (task, line) -> None
             node_callback: 关键节点回调函数 (NodeEvent) -> None，用于实时通知
 
@@ -251,7 +260,7 @@ class ClaudeClient:
         # 创建任务
         task = self.task_manager.create(prompt, session_id)
         cwd = working_dir or self.default_working_dir
-        cmd = self._build_command(prompt, continue_session, stream_json=True)
+        cmd = self._build_command(prompt, continue_session, stream_json=True, execution_mode=execution_mode)
         env = os.environ.copy()
         env["PATH"] = "/usr/bin:/usr/local/bin:" + env.get("PATH", "")
 

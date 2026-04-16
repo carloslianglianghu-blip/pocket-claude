@@ -23,6 +23,7 @@ class Session:
         self.working_dir = working_dir
         self.status = "idle"  # idle / running / completed / error
         self.history = []  # [(role, content), ...]
+        self.execution_mode = "safe"  # auto (bypassPermissions) / safe (acceptEdits)
 
     @property
     def has_history(self):
@@ -38,6 +39,7 @@ class Session:
             "working_dir": self.working_dir,
             "status": self.status,
             "history": self.history,
+            "execution_mode": self.execution_mode,
         }
 
     @classmethod
@@ -48,6 +50,7 @@ class Session:
         )
         session.status = data.get("status", "idle")
         session.history = [tuple(m) for m in data.get("history", [])]
+        session.execution_mode = data.get("execution_mode", "safe")
         return session
 
 
