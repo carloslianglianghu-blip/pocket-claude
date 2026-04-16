@@ -57,7 +57,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 命令列表:
 /start - 启动/重置
 /help - 帮助信息
-/project [path] - 查看或切换工作目录
+/projects - 列出所有项目
+/project [编号或路径] - 切换工作目录
 /clear - 清空当前会话
 /status - 查看会话状态
 /stop - 终止当前任务
@@ -79,8 +80,10 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
   /help - 显示此帮助
 
 项目管理:
+  /projects - 列出所有已访问项目
   /project - 显示当前工作目录
-  /project <path> - 切换到新目录
+  /project <编号> - 按编号切换项目
+  /project <路径> - 切换到新目录
 
 会话管理:
   /clear - 清空当前对话上下文
@@ -108,8 +111,16 @@ async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     new_path = args[0]
-    if new_path.startswith("~"):
-        new_path = os.path.expanduser(new_path)
+    # 支持编号切换
+    if new_path.isdigit():
+        project_path = session_manager.get_project_by_index(int(new_path))
+        if not project_path:
+            await update.message.reply_text("❌ 项目编号 {} 不存在，使用 /projects 查看列表".format(new_path))
+            return
+        new_path = project_path
+    else:
+        if new_path.startswith("~"):
+            new_path = os.path.expanduser(new_path)
 
     session, error = session_manager.switch_project(new_path)
     if error:
@@ -119,6 +130,27 @@ async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("✅ 已切换目录: {}\n📝 会话ID: {}\n💬 对话轮数: {}".format(
         session.working_dir, session.id, len(session.history)
     ))
+
+
+async def cmd_projects(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """处理 /projects 命令 - 列出所有项目"""
+    if not check_user(update.effective_user.id):
+        return
+
+    projects = session_manager.list_projects()
+    if not projects:
+        await update.message.reply_text("📂 暂无项目记录\n使用 /project <目录> 创建新项目")
+        return
+
+    lines = ["📂 项目列表"]
+    for i, p in enumerate(projects, 1):
+        active_mark = " (活跃)" if p["is_active"] else ""
+        lines.append("{}{}{} 💬 {}轮".format(i, ". ", p["path"], p["history_count"]))
+        if p["is_active"]:
+            lines[-1] = "{}. {} (活跃) 💬 {}轮".format(i, p["path"], p["history_count"])
+    lines.append("")
+    lines.append("使用 /project <编号或路径> 切换项目")
+    await update.message.reply_text("\n".join(lines))
 
 
 async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -319,6 +351,7 @@ def main():
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("project", cmd_project))
+    app.add_handler(CommandHandler("projects", cmd_projects))
     app.add_handler(CommandHandler("clear", cmd_clear))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("stop", cmd_stop))

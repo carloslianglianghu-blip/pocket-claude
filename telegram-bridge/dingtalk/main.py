@@ -64,14 +64,15 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 
             # 处理命令
             if user_text.startswith("/"):
-                reply = await self._handle_command(user_text, sender_id)
+                reply = await self._handle_command(user_text, sender_id, chatbot_msg)
+                if reply:
+                    # 命令回复（分片）
+                    chunks = split_message(reply)
+                    for chunk in chunks:
+                        self.reply_text(chunk, chatbot_msg)
             else:
-                reply = await self._handle_message(user_text, sender_id)
-
-            # 发送回复（分片）
-            chunks = split_message(reply)
-            for chunk in chunks:
-                self.reply_text(chunk, chatbot_msg)
+                # 消息处理（使用 AI 卡片实时通知）
+                await self._handle_message(user_text, sender_id, chatbot_msg)
 
             return dingtalk_stream.AckMessage.STATUS_OK, "ok"
 
@@ -79,9 +80,22 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             logger.error(f"处理消息失败: {e}", exc_info=True)
             return dingtalk_stream.AckMessage.STATUS_OK, "error"
 
-    async def _handle_command(self, command: str, sender_id: str) -> str:
+    async def _handle_command(self, command: str, sender_id: str, chatbot_msg) -> str:
         """处理命令"""
         cmd = command.strip().lower()
+
+        # /projects 命令 - 列出所有项目（优先匹配，避免被 /project 拦截）
+        if cmd in ["/projects", "/项目列表"]:
+            projects = self.session_manager.list_projects()
+            if not projects:
+                return "📂 暂无项目记录\n使用 /project <目录> 创建新项目"
+            lines = ["📂 项目列表"]
+            for i, p in enumerate(projects, 1):
+                active_mark = " (活跃)" if p["is_active"] else ""
+                lines.append(f"{i}. {p['path']}{active_mark} 💬 {p['history_count']}轮")
+            lines.append("")
+            lines.append("使用 /project <编号或路径> 切换项目")
+            return "\n".join(lines)
 
         # /project 命令不需要活跃会话
         if cmd.startswith("/project"):
@@ -95,10 +109,18 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             else:
                 # 切换目录
                 new_path = args[1].strip()
-                raw_path = new_path
-                if new_path.startswith("~"):
-                    new_path = os.path.expanduser(new_path)
-                logger.info(f"[PROJECT] 切换请求: raw_path={raw_path}, expanded={new_path}, abs={os.path.abspath(new_path)}")
+                # 支持编号切换
+                if new_path.isdigit():
+                    project_path = self.session_manager.get_project_by_index(int(new_path))
+                    if not project_path:
+                        return f"❌ 项目编号 {new_path} 不存在，使用 /projects 查看列表"
+                    new_path = project_path
+                    logger.info(f"[PROJECT] 编号切换: index={args[1]}, path={new_path}")
+                else:
+                    raw_path = new_path
+                    if new_path.startswith("~"):
+                        new_path = os.path.expanduser(new_path)
+                    logger.info(f"[PROJECT] 路径切换: raw_path={raw_path}, expanded={new_path}, abs={os.path.abspath(new_path)}")
                 session, error = self.session_manager.switch_project(new_path)
                 if error:
                     return f"❌ {error}"
@@ -123,7 +145,8 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 命令列表:
 /start - 启动/重置
 /help - 帮助信息
-/project [path] - 查看或切换工作目录
+/project [编号或路径] - 切换工作目录
+/projects - 列出所有项目
 /clear - 清空当前会话
 /status - 查看状态
 /stop - 终止当前任务
@@ -138,8 +161,10 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
   /help - 显示帮助
 
 项目管理:
+  /projects - 列出所有已访问项目
   /project - 显示当前工作目录
-  /project <path> - 切换到新目录
+  /project <编号> - 按编号切换项目
+  /project <路径> - 切换到新目录
 
 会话管理:
   /clear - 清空对话上下文
@@ -206,39 +231,56 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         else:
             return f"未知命令: {command}\n发送 /help 查看帮助"
 
-    async def _handle_message(self, text: str, sender_id: str) -> str:
-        """处理普通消息"""
+    async def _handle_message(self, text: str, sender_id: str, chatbot_msg):
+        """处理普通消息（使用 AI 卡片实时通知）"""
         session = self.session_manager.get_active()
-        logger.info(f"[EXEC] get_active 返回: session_id={session.id if session else None}, working_dir={session.working_dir if session else None}")
-        logger.info(f"[EXEC] active_working_dir={self.session_manager.active_working_dir}")
-        logger.info(f"[EXEC] continue_session={session.has_history if session else False}, history_count={len(session.history) if session else 0}")
         if not session:
-            return "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
+            self.reply_text("⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目", chatbot_msg)
+            return
 
         logger.info(f"执行消息: working_dir={session.working_dir}, session_id={session.id}")
 
         # 检查是否有正在运行的任务
         current_task = task_manager.get_session_task(session.id)
         if current_task and current_task.is_running:
-            return (
+            self.reply_text(
                 f"⏳ 有任务正在执行中...\n"
                 f"任务ID: {current_task.id}\n"
                 f"执行时间: {current_task.duration:.1f}s\n"
-                f"使用 /stop 终止，或 /logs 查看输出"
+                f"使用 /stop 终止，或 /logs 查看输出",
+                chatbot_msg
             )
+            return
+
+        # 创建 AI 卡片显示实时进度
+        from dingtalk_stream import AIMarkdownCardInstance
+        ai_card = AIMarkdownCardInstance(self.dingtalk_client, chatbot_msg)
+        ai_card.set_title_and_logo("Claude Code", "")
+        try:
+            ai_card.ai_start()
+            logger.info("[AI_CARD] 卡片创建成功")
+        except Exception as e:
+            logger.warning(f"[AI_CARD] 卡片创建失败，降级为普通消息: {e}")
+            ai_card = None
 
         session.status = "running"
         session.add_message("user", text)
 
-        # 收集关键节点通知
-        node_notifications = []
+        # 当前状态文本
+        current_status = "⏳ 正在执行..."
 
         def node_callback(node_event: NodeEvent):
-            """关键节点回调 - 收集通知文本"""
+            """关键节点回调 - 实时更新 AI 卡片"""
+            nonlocal current_status
             notification = node_event.to_notification()
             if notification:
-                node_notifications.append(notification)
+                current_status = notification
                 logger.info(f"关键节点: {notification}")
+                if ai_card:
+                    try:
+                        ai_card.ai_streaming(notification, append=False)
+                    except Exception as e:
+                        logger.warning(f"[AI_CARD] 更新卡片失败: {e}")
 
         # 使用任务追踪执行
         task, result = await self.claude_client.execute_with_task(
@@ -253,12 +295,17 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         session.status = "idle"
         self.session_manager._save(session)
 
-        # 如果有关键节点通知，拼接到结果前面
-        if node_notifications:
-            summary = "\n".join(node_notifications)
-            return summary + "\n\n---\n\n" + result
+        # 标记 AI 卡片完成
+        if ai_card:
+            try:
+                ai_card.ai_finish(markdown=f"{current_status}\n\n---\n\n✅ 执行完成")
+            except Exception as e:
+                logger.warning(f"[AI_CARD] 完成卡片失败: {e}")
 
-        return result
+        # 发送完整回答（新消息，普通文本分片）
+        chunks = split_message(result)
+        for chunk in chunks:
+            self.reply_text(chunk, chatbot_msg)
 
 
 async def main():

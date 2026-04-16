@@ -132,6 +132,27 @@ class SessionManager:
     def list_all(self):
         return list(self.sessions.values())
 
+    def list_projects(self):
+        """列出所有已访问项目，返回 [(path, session_id, history_count), ...]"""
+        result = []
+        for path, session_id in self.project_sessions.items():
+            session = self.sessions.get(session_id)
+            history_count = len(session.history) if session else 0
+            result.append({
+                "path": path,
+                "session_id": session_id,
+                "history_count": history_count,
+                "is_active": path == self.active_working_dir
+            })
+        return result
+
+    def get_project_by_index(self, index: int):
+        """根据编号获取项目路径（从 1 开始）"""
+        projects = list(self.project_sessions.keys())
+        if 1 <= index <= len(projects):
+            return projects[index - 1]
+        return None
+
     def _session_file(self, session_id):
         return os.path.join(DATA_DIR, "{}.json".format(session_id))
 
