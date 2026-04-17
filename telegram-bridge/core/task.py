@@ -1,7 +1,7 @@
 """任务追踪模块 - 管理运行中的 Claude Code 任务"""
 import asyncio
 import time
-from typing import Optional, Dict, Callable, List
+from typing import Optional, Dict, List
 from enum import Enum
 
 
@@ -81,16 +81,6 @@ class TaskManager:
     def __init__(self):
         self.tasks: Dict[str, Task] = {}  # task_id -> Task
         self.session_tasks: Dict[str, str] = {}  # session_id -> task_id (当前任务)
-        self._progress_callbacks: list = []  # 进度回调函数列表
-        self._node_callbacks: list = []  # 关键节点回调函数列表
-
-    def register_progress_callback(self, callback: Callable):
-        """注册进度回调"""
-        self._progress_callbacks.append(callback)
-
-    def register_node_callback(self, callback: Callable):
-        """注册关键节点回调"""
-        self._node_callbacks.append(callback)
 
     def create(self, prompt: str, session_id: str) -> Task:
         """创建新任务"""
@@ -152,22 +142,11 @@ class TaskManager:
     def notify_progress(self, task: Task, line: str):
         """通知进度更新"""
         task.add_output(line)
-        for callback in self._progress_callbacks:
-            try:
-                callback(task, line)
-            except Exception:
-                pass
 
     def notify_node(self, task: Task, node_event):
         """通知关键节点事件"""
         # 记录到任务历史
         task.add_node(node_event.type.value, node_event.tool_name)
-        # 回调通知
-        for callback in self._node_callbacks:
-            try:
-                callback(task, node_event)
-            except Exception:
-                pass
 
     def list_active(self) -> list:
         """列出所有活跃任务"""

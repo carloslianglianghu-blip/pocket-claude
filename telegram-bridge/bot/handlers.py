@@ -12,10 +12,8 @@ from core.claude_client import ClaudeClient, NodeEvent, NodeType
 from core.session import SessionManager
 from core.task import task_manager, TaskStatus
 from core.single_instance import SingleInstance
+from core.stream import StreamEvent, StreamBuffer, StreamEventType, RateLimitedCallback
 from bot.messages import split_message
-
-# 存储待发送的通知队列（用于异步发送）
-notification_queue = []
 
 # 全局会话管理器
 session_manager = SessionManager(settings.default_project_dir, platform="telegram")
@@ -171,7 +169,7 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 MODE_DESCRIPTIONS = {
-    "auto": "自动模式 - 跳过所有权限确认 (bypassPermissions)",
+    "auto": "自动模式 - 自动处理所有权限请求 (dontAsk)",
     "safe": "安全模式 - 自动接受编辑，其他需确认 (acceptEdits)",
 }
 
@@ -333,28 +331,38 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     session.add_message("user", user_text)
 
     # 发送"执行中"提示
-    status_msg = await update.message.reply_text("⏳ 正在执行...")
+    status_msg = await update.message.reply_text("⏳ 正在思考...")
 
-    # 定义关键节点通知回调
-    async def node_callback(node_event: NodeEvent):
-        """关键节点回调 - 发送通知"""
-        notification = node_event.to_notification()
-        if notification:
-            try:
-                await status_msg.edit_text(notification)
-            except Exception:
-                # 如果编辑失败，发送新消息
-                await update.message.reply_text(notification)
+    # 创建 StreamBuffer 和节流回调
+    stream_buffer = StreamBuffer()
 
-    # 调用 Claude Code，传入关键节点回调
+    async def update_status_text():
+        """更新状态消息（内部函数）"""
+        progress = stream_buffer.get_progress_text()
+        try:
+            await status_msg.edit_text(progress)
+        except Exception:
+            pass  # 静默忽略编辑错误（限流、消息已删除等）
+
+    rate_limiter = RateLimitedCallback(update_status_text, min_interval=0.8)
+
+    async def event_callback(event: StreamEvent, buffer: StreamBuffer):
+        """统一事件回调 - 更新进度显示"""
+        buffer.update(event)
+        await rate_limiter(buffer)
+
+    # 调用 Claude Code，传入统一事件回调
     task, result = await claude_client.execute_with_task(
         user_text,
         session_id=session.id,
         continue_session=session.has_history,
         working_dir=session.working_dir,
         execution_mode=session.execution_mode,
-        node_callback=node_callback
+        event_callback=event_callback
     )
+
+    # 确保最后状态已刷新
+    await rate_limiter.flush()
 
     session.add_message("assistant", result)
     session.status = "idle"

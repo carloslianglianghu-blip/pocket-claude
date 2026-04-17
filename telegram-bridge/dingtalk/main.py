@@ -14,6 +14,7 @@ from core.claude_client import ClaudeClient, NodeEvent, NodeType
 from core.session import SessionManager
 from core.task import task_manager, TaskStatus
 from core.single_instance import SingleInstance
+from core.stream import StreamEvent, StreamBuffer, StreamEventType
 from bot.messages import split_message
 
 logger = logging.getLogger(__name__)
@@ -237,7 +238,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 
         elif cmd.startswith("/mode"):
             mode_descriptions = {
-                "auto": "自动模式 - 跳过所有权限确认 (bypassPermissions)",
+                "auto": "自动模式 - 自动处理所有权限请求 (dontAsk)",
                 "safe": "安全模式 - 自动接受编辑，其他需确认 (acceptEdits)",
             }
             args = command.strip().split(maxsplit=1)
@@ -266,53 +267,90 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         # 检查是否有正在运行的任务
         current_task = task_manager.get_session_task(session.id)
         if current_task and current_task.is_running:
-            self.reply_text(
-                f"⏳ 有任务正在执行中...\n"
-                f"任务ID: {current_task.id}\n"
-                f"执行时间: {current_task.duration:.1f}s\n"
-                f"使用 /stop 终止，或 /logs 查看输出",
-                chatbot_msg
-            )
+            # 创建 AI 卡片显示当前任务状态（而非文本通知）
+            from dingtalk_stream import AIMarkdownCardInstance
+            ai_card_status = AIMarkdownCardInstance(self.dingtalk_client, chatbot_msg)
+            ai_card_status.set_title_and_logo("Claude Code", "")
+            try:
+                ai_card_status.ai_start()
+                # 显示当前任务进度信息
+                status_text = (
+                    f"⏳ **任务正在执行中**\n\n"
+                    f"- 任务ID: `{current_task.id}`\n"
+                    f"- 执行时间: `{current_task.duration:.1f}s`\n"
+                    f"- 提示: 使用 `/stop` 终止，或 `/logs` 查看输出"
+                )
+                ai_card_status.markdown = status_text
+                await ai_card_status.async_finish(ai_card_status.card_instance_id, ai_card_status.get_card_data())
+                logger.info(f"[AI_CARD] 任务状态卡片已发送")
+            except Exception as e:
+                # 降级为普通文本通知
+                logger.warning(f"[AI_CARD] 显示任务状态失败: {e}")
+                self.reply_text(
+                    f"⏳ 有任务正在执行中...\n"
+                    f"任务ID: {current_task.id}\n"
+                    f"执行时间: {current_task.duration:.1f}s\n"
+                    f"使用 /stop 终止，或 /logs 查看输出",
+                    chatbot_msg
+                )
             return
 
         # 创建 AI 卡片显示实时进度
         from dingtalk_stream import AIMarkdownCardInstance
         ai_card = AIMarkdownCardInstance(self.dingtalk_client, chatbot_msg)
         ai_card.set_title_and_logo("Claude Code", "")
+        card_created = False
         try:
             ai_card.ai_start()
-            logger.info("[AI_CARD] 卡片创建成功")
+            card_created = True
+            logger.info(f"[AI_CARD] 卡片创建成功, card_instance_id={ai_card.card_instance_id}")
         except Exception as e:
-            logger.warning(f"[AI_CARD] 卡片创建失败，降级为普通消息: {e}")
+            logger.warning(f"[AI_CARD] 卡片创建失败，降级为普通消息: {e}", exc_info=True)
             ai_card = None
 
         session.status = "running"
         session.add_message("user", text)
 
-        # 当前状态文本
-        current_status = "⏳ 正在执行..."
+        # 创建 StreamBuffer 累积进度状态
+        stream_buffer = StreamBuffer()
 
-        def node_callback(node_event: NodeEvent):
-            """关键节点回调 - 实时更新 AI 卡片"""
-            nonlocal current_status
-            notification = node_event.to_notification()
-            if notification:
-                current_status = notification
-                logger.info(f"关键节点: {notification}")
-                if ai_card:
-                    try:
-                        ai_card.ai_streaming(notification, append=False)
-                    except Exception as e:
-                        logger.warning(f"[AI_CARD] 更新卡片失败: {e}")
+        async def event_callback(event: StreamEvent, buffer: StreamBuffer):
+            """统一事件回调 - 实时更新 AI 卡片"""
+            buffer.update(event)
+            progress = buffer.get_progress_text()
+            logger.info(f"[STREAM] 进度更新: {progress[:100]}")
+            if ai_card and ai_card.card_instance_id:
+                try:
+                    # 先设置 INPUTING 状态（仅首次）
+                    if not ai_card.inputing_status:
+                        from dingtalk_stream.card_replier import AICardStatus
+                        await ai_card.async_put_card_data(
+                            ai_card.card_instance_id,
+                            ai_card.get_card_data(AICardStatus.INPUTING)
+                        )
+                        ai_card.inputing_status = True
 
-        # 使用任务追踪执行
+                    # 异步流式更新
+                    await ai_card.async_streaming(
+                        ai_card.card_instance_id,
+                        "msgContent",
+                        progress,
+                        append=False,
+                        finished=False,
+                        failed=False
+                    )
+                    logger.info(f"[AI_CARD] async_streaming 成功")
+                except Exception as e:
+                    logger.warning(f"[AI_CARD] 更新卡片失败: {e}", exc_info=True)
+
+        # 使用任务追踪执行（使用新的 event_callback）
         task, result = await self.claude_client.execute_with_task(
             text,
             session_id=session.id,
             continue_session=session.has_history,
             working_dir=session.working_dir,
             execution_mode=session.execution_mode,
-            node_callback=node_callback
+            event_callback=event_callback
         )
 
         session.add_message("assistant", result)
@@ -320,9 +358,12 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         self.session_manager._save(session)
 
         # 标记 AI 卡片完成
-        if ai_card:
+        if ai_card and ai_card.card_instance_id:
             try:
-                ai_card.ai_finish(markdown=f"{current_status}\n\n---\n\n✅ 执行完成")
+                final_progress = stream_buffer.get_progress_text()
+                ai_card.markdown = f"{final_progress}\n\n---\n\n✅ 执行完成"
+                await ai_card.async_finish(ai_card.card_instance_id, ai_card.get_card_data())
+                logger.info(f"[AI_CARD] async_finish 成功")
             except Exception as e:
                 logger.warning(f"[AI_CARD] 完成卡片失败: {e}")
 

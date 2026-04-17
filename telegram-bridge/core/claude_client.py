@@ -2,10 +2,11 @@ import asyncio
 import os
 import json
 import logging
-from typing import Optional, Callable, Dict, Any
+from typing import Optional, Callable, Dict, Any, Union, List
 from enum import Enum
 
 from core.task import TaskManager, Task, TaskStatus
+from core.stream import StreamEvent, StreamEventType
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ class ClaudeClient:
 
     # execution_mode -> permission-mode 映射
     PERMISSION_MODES = {
-        "auto": "bypassPermissions",
+        "auto": "dontAsk",  # bypassPermissions 在 root 下被禁止
         "safe": "acceptEdits",
     }
 
@@ -172,8 +173,14 @@ class ClaudeClient:
         except Exception as e:
             yield "[错误] {}".format(str(e))
 
-    def _parse_stream_json(self, line: str) -> Optional[NodeEvent]:
-        """解析 stream-json 输出行，返回关键节点事件"""
+    def _parse_stream_json(self, line: str) -> Union[NodeEvent, StreamEvent, None]:
+        """解析 stream-json 输出行，返回节点事件或流事件
+
+        返回类型：
+        - NodeEvent: 关键节点（INIT, TOOL_USE, TOOL_RESULT, RESULT, ERROR）
+        - StreamEvent: 文本内容（TEXT）
+        - None: 无法解析或无关事件
+        """
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
@@ -194,6 +201,19 @@ class ClaudeClient:
                 if not isinstance(message, dict):
                     return None
                 content = message.get("content", [])
+
+                # 新增：优先提取文本内容用于流式显示
+                text_parts = []
+                for item in content:
+                    if item.get("type") == "text":
+                        text_parts.append(item.get("text", ""))
+                if text_parts:
+                    return StreamEvent(
+                        type=StreamEventType.TEXT,
+                        content="\n".join(text_parts)
+                    )
+
+                # 工具调用
                 for item in content:
                     if item.get("type") == "tool_use":
                         return NodeEvent(NodeType.TOOL_USE, {
@@ -207,15 +227,18 @@ class ClaudeClient:
                 if not isinstance(message, dict):
                     return None
                 content = message.get("content", [])
+                if not isinstance(content, list):
+                    return None
                 for item in content:
+                    if not isinstance(item, dict):
+                        continue
                     if item.get("type") == "tool_result":
                         tool_use_id = item.get("tool_use_id", "")
-                        # 从 tool_use_result 提取工具名
-                        tool_result = data.get("tool_use_result", {})
+                        is_error = item.get("is_error", False)
+                        # tool_use_id 格式: "toolu_01xxx"，用于关联之前的工具调用
                         return NodeEvent(NodeType.TOOL_RESULT, {
-                            "tool_name": tool_result.get("file", {}).get("filePath") if tool_result else None,
                             "tool_use_id": tool_use_id,
-                            "is_error": item.get("is_error", False)
+                            "is_error": is_error
                         })
 
             elif msg_type == "result":
@@ -239,7 +262,8 @@ class ClaudeClient:
         timeout: int = 300,
         execution_mode: str = "safe",
         progress_callback=None,
-        node_callback: Optional[Callable[[NodeEvent], None]] = None
+        node_callback: Optional[Callable[[NodeEvent], None]] = None,
+        event_callback: Optional[Callable[[StreamEvent], None]] = None,
     ) -> tuple:
         """
         执行任务并返回 (task, output)
@@ -251,12 +275,15 @@ class ClaudeClient:
             working_dir: 工作目录
             timeout: 超时时间
             execution_mode: 执行模式 (auto/safe)
-            progress_callback: 进度回调函数 (task, line) -> None
-            node_callback: 关键节点回调函数 (NodeEvent) -> None，用于实时通知
+            progress_callback: [已废弃] 进度回调函数 (task, line) -> None
+            node_callback: [已废弃] 关键节点回调函数 (NodeEvent) -> None
+            event_callback: [推荐] 统一事件回调函数 (StreamEvent) -> None，用于实时通知
 
         Returns:
             (Task, output_text) 元组
         """
+        from core.stream import StreamBuffer
+
         # 创建任务
         task = self.task_manager.create(prompt, session_id)
         cwd = working_dir or self.default_working_dir
@@ -267,6 +294,10 @@ class ClaudeClient:
         logger.info(f"[CMD] 执行参数: cwd={cwd}, session_id={session_id}, continue={continue_session}")
         logger.info(f"[CMD] 命令: {cmd}")
         logger.debug(f"[CMD] 环境PATH: {env.get('PATH')}")
+
+        # 创建事件队列（生产者-消费者解耦）
+        event_queue: asyncio.Queue = asyncio.Queue()
+        stream_buffer = StreamBuffer()
 
         try:
             process = await asyncio.create_subprocess_exec(
@@ -280,10 +311,101 @@ class ClaudeClient:
             # 标记任务开始
             self.task_manager.start(task, process)
 
-            # 实时读取 JSON 输出
+            # 工具调用 ID -> 工具名映射（用于关联 tool_result）
+            tool_id_to_name: Dict[str, str] = {}
+            tool_id_to_input: Dict[str, Dict] = {}
+
+            # 消费者协程：处理队列中的事件
+            async def event_consumer():
+                """独立消费协程，不阻塞读取循环"""
+                while True:
+                    event = await event_queue.get()
+                    if event is None:  # 结束信号
+                        break
+
+                    # 处理 StreamEvent
+                    if isinstance(event, StreamEvent):
+                        stream_buffer.update(event)
+                        if event_callback:
+                            try:
+                                if asyncio.iscoroutinefunction(event_callback):
+                                    await event_callback(event, stream_buffer)
+                                else:
+                                    event_callback(event, stream_buffer)
+                            except Exception as e:
+                                logger.warning(f"事件回调失败: {e}")
+
+                    # 处理 NodeEvent（向后兼容）
+                    elif isinstance(event, NodeEvent):
+                        # 追踪工具名和 input
+                        if event.type == NodeType.TOOL_USE:
+                            tool_name = event.tool_name
+                            tool_id = event.data.get("id", "")
+                            tool_input = event.data.get("input", {})
+                            if tool_id:
+                                tool_id_to_name[tool_id] = tool_name
+                                tool_id_to_input[tool_id] = tool_input
+                            stream_buffer.current_tool = tool_name
+                            stream_buffer.current_tool_input = tool_input
+
+                        elif event.type == NodeType.TOOL_RESULT:
+                            tool_use_id = event.data.get("tool_use_id", "")
+                            # 从映射获取工具名和 input
+                            tool_name = tool_id_to_name.get(tool_use_id)
+                            tool_input = tool_id_to_input.get(tool_use_id)
+                            if tool_name:
+                                stream_buffer.current_tool = tool_name
+                                stream_buffer.current_tool_input = tool_input
+                                # 让 StreamBuffer.update 处理完成记录
+                                se = StreamEvent(
+                                    type=StreamEventType.TOOL_RESULT,
+                                    tool_name=tool_name,
+                                    is_error=event.is_error
+                                )
+                                stream_buffer.update(se)
+                                if event_callback:
+                                    try:
+                                        if asyncio.iscoroutinefunction(event_callback):
+                                            await event_callback(se, stream_buffer)
+                                        else:
+                                            event_callback(se, stream_buffer)
+                                    except Exception as e:
+                                        logger.warning(f"事件回调失败: {e}")
+
+                        # 通过 event_callback 通知（新方式）- 仅 TOOL_USE
+                        if event.type == NodeType.TOOL_USE and event_callback:
+                            # 将 NodeEvent 转换为 StreamEvent 通知，包含 tool_input
+                            se = StreamEvent(
+                                type=StreamEventType.TOOL_USE,
+                                tool_name=event.tool_name,
+                                metadata={"tool_input": event.data.get("input", {})}
+                            )
+                            try:
+                                if asyncio.iscoroutinefunction(event_callback):
+                                    await event_callback(se, stream_buffer)
+                                else:
+                                    event_callback(se, stream_buffer)
+                            except Exception as e:
+                                logger.warning(f"事件回调失败: {e}")
+
+                        # 向后兼容：通过 node_callback 通知
+                        if node_callback:
+                            try:
+                                if asyncio.iscoroutinefunction(node_callback):
+                                    await node_callback(event)
+                                else:
+                                    node_callback(event)
+                            except Exception as e:
+                                logger.warning(f"节点回调失败: {e}")
+
+                    event_queue.task_done()
+
+            # 启动消费者协程
+            consumer_task = asyncio.create_task(event_consumer())
+
+            # 生产者：读取 stdout 并入队
             output_lines = []
-            text_chunks = []  # 收集文本内容用于最终输出
-            last_tool_name = None  # 用于追踪 tool_result 对应的工具
+            last_tool_name = None
 
             while True:
                 try:
@@ -293,6 +415,12 @@ class ClaudeClient:
                 except asyncio.TimeoutError:
                     process.kill()
                     await process.wait()
+                    # 发送结束信号并等待消费者
+                    await event_queue.put(None)
+                    try:
+                        await asyncio.wait_for(consumer_task, timeout=2)
+                    except asyncio.TimeoutError:
+                        consumer_task.cancel()
                     self.task_manager.timeout(task)
                     return task, "[超时] 任务执行超过 {} 秒，已终止".format(timeout)
 
@@ -305,42 +433,27 @@ class ClaudeClient:
 
                 output_lines.append(text)
 
-                # 解析关键节点
-                node_event = self._parse_stream_json(text)
-                if node_event:
+                # 解析事件并入队（不阻塞）
+                event = self._parse_stream_json(text)
+                if event:
                     # 追踪 tool_use 以关联 tool_result
-                    if node_event.type == NodeType.TOOL_USE:
-                        last_tool_name = node_event.tool_name
+                    if isinstance(event, NodeEvent) and event.type == NodeType.TOOL_USE:
+                        last_tool_name = event.tool_name
+                    elif isinstance(event, NodeEvent) and event.type == NodeType.TOOL_RESULT:
+                        if not event.data.get("tool_name"):
+                            event.data["tool_name"] = last_tool_name
 
-                    # 补充 tool_name 到 tool_result
-                    if node_event.type == NodeType.TOOL_RESULT and not node_event.data.get("tool_name"):
-                        node_event.data["tool_name"] = last_tool_name
+                    # 记录节点
+                    if isinstance(event, NodeEvent):
+                        self.task_manager.notify_node(task, event)
 
-                    # 通知关键节点
-                    self.task_manager.notify_node(task, node_event)
-                    if node_callback:
-                        try:
-                            if asyncio.iscoroutinefunction(node_callback):
-                                await node_callback(node_event)
-                            else:
-                                node_callback(node_event)
-                        except Exception as e:
-                            logger.warning(f"节点回调失败: {e}")
+                    # 入队（非阻塞）
+                    try:
+                        event_queue.put_nowait(event)
+                    except asyncio.QueueFull:
+                        logger.warning("事件队列已满，跳过事件")
 
-                # 提取文本内容用于最终输出
-                try:
-                    data = json.loads(text)
-                    if data.get("type") == "assistant":
-                        message = data.get("message", {})
-                        if isinstance(message, dict):
-                            content = message.get("content", [])
-                            for item in content:
-                                if item.get("type") == "text":
-                                    text_chunks.append(item.get("text", ""))
-                except Exception:
-                    pass
-
-                # 通知原始进度
+                # 通知原始进度（向后兼容）
                 self.task_manager.notify_progress(task, text)
                 if progress_callback:
                     try:
@@ -348,7 +461,17 @@ class ClaudeClient:
                     except Exception as e:
                         logger.warning(f"进度回调失败: {e}")
 
-            # 读取 stderr（如果有）
+            # 发送结束信号
+            await event_queue.put(None)
+
+            # 等待消费者完成
+            try:
+                await asyncio.wait_for(consumer_task, timeout=5)
+            except asyncio.TimeoutError:
+                consumer_task.cancel()
+                logger.warning("消费者协程超时，已取消")
+
+            # 读取 stderr
             stderr_output = ""
             try:
                 stderr_data = await asyncio.wait_for(process.stderr.read(), timeout=1)
@@ -358,8 +481,7 @@ class ClaudeClient:
 
             await process.wait()
 
-            # 构建最终输出
-            # 从 result 中获取最终文本
+            # 构建最终输出（从 result 事件获取）
             final_result = ""
             for line in output_lines:
                 try:
@@ -370,11 +492,11 @@ class ClaudeClient:
                 except json.JSONDecodeError:
                     pass
 
-            # 如果没有 result，使用收集的文本
-            if not final_result and text_chunks:
-                final_result = "\n".join(text_chunks)
+            # 备用：使用 buffer 中的文本
+            if not final_result:
+                final_result = stream_buffer.get_final_text()
 
-            # 如果都没有，用原始输出
+            # 再备用：使用原始输出
             if not final_result:
                 final_result = "\n".join(output_lines)
 
