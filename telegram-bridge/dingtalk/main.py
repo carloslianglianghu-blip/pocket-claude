@@ -392,10 +392,10 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             except Exception as e:
                 logger.warning(f"[AI_CARD] 完成卡片失败: {e}")
 
-        # 发送完整回答（新消息，普通文本分片）
+        # 发送完整回答（markdown 格式渲染）
         chunks = split_message(result)
         for chunk in chunks:
-            self.reply_text(chunk, chatbot_msg)
+            self.reply_markdown("Claude Code", chunk, chatbot_msg)
 
 
 async def main():
