@@ -278,17 +278,18 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             from dingtalk_stream import AIMarkdownCardInstance
             ai_card_status = AIMarkdownCardInstance(self.dingtalk_client, chatbot_msg)
             ai_card_status.set_title_and_logo("Claude Code", "")
+
+            # 先设置内容，再创建卡片（避免卡片显示空白）
+            status_text = (
+                f"⏳ **任务正在执行中**\n\n"
+                f"- 任务ID: `{current_task.id}`\n"
+                f"- 执行时间: `{current_task.duration:.1f}s`\n"
+                f"- 提示: 使用 `/stop` 终止，或 `/logs` 查看输出"
+            )
+            ai_card_status.markdown = status_text
+
             try:
                 ai_card_status.ai_start()
-                # 显示当前任务进度信息
-                status_text = (
-                    f"⏳ **任务正在执行中**\n\n"
-                    f"- 任务ID: `{current_task.id}`\n"
-                    f"- 执行时间: `{current_task.duration:.1f}s`\n"
-                    f"- 提示: 使用 `/stop` 终止，或 `/logs` 查看输出"
-                )
-                ai_card_status.markdown = status_text
-                await ai_card_status.async_finish(ai_card_status.card_instance_id, ai_card_status.get_card_data())
                 logger.info(f"[AI_CARD] 任务状态卡片已发送")
             except Exception as e:
                 # 降级为普通文本通知
