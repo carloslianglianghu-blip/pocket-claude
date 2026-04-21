@@ -148,6 +148,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 /help - 帮助信息
 /project [编号或路径] - 切换工作目录
 /projects - 列出所有项目
+/sync - 同步 Claude Code 项目
 /mode [auto|safe] - 查看或切换执行模式
 /clear - 清空当前会话
 /status - 查看状态
@@ -164,6 +165,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 
 项目管理:
   /projects - 列出所有已访问项目
+  /sync - 从 Claude Code 同步项目
   /project - 显示当前工作目录
   /project <编号> - 按编号切换项目
   /project <路径> - 切换到新目录
@@ -251,6 +253,11 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             session.execution_mode = mode
             self.session_manager._save(session)
             return f"✅ 执行模式已切换为: {mode}\n{mode_descriptions[mode]}"
+
+        elif cmd in ["/sync", "/同步"]:
+            new_count, existing_count = self.session_manager.sync_claude_projects()
+            total = new_count + existing_count
+            return f"🔄 项目同步完成\n新增: {new_count} 个\n已存在: {existing_count} 个\n总计: {total} 个项目\n使用 /projects 查看列表"
 
         else:
             return f"未知命令: {command}\n发送 /help 查看帮助"
@@ -361,7 +368,24 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
         if ai_card and ai_card.card_instance_id:
             try:
                 final_progress = stream_buffer.get_progress_text()
-                ai_card.markdown = f"{final_progress}\n\n---\n\n✅ 执行完成"
+                # 统计工具执行情况
+                tool_count = len(stream_buffer.completed_tool_details)
+                error_count = stream_buffer.error_count
+                duration = task.duration if task.duration else 0
+
+                # 构建完成状态
+                if error_count > 0:
+                    status = f"⚠️ 执行完成（{error_count} 个错误）"
+                else:
+                    status = "✅ 执行完成"
+
+                ai_card.markdown = (
+                    f"{final_progress}\n\n"
+                    f"---\n\n"
+                    f"{status}\n"
+                    f"⏱ 耗时 {duration:.1f}s · 🔧 {tool_count} 个操作\n"
+                    f"👇 查看下方消息获取完整结果"
+                )
                 await ai_card.async_finish(ai_card.card_instance_id, ai_card.get_card_data())
                 logger.info(f"[AI_CARD] async_finish 成功")
             except Exception as e:

@@ -91,10 +91,11 @@ class StreamBuffer:
         """生成累积进度文本"""
         lines = []
 
-        # 已完成工具（最近 5 个，带详情）
+        # 已完成工具（最近 5 个，每个单独一行）
         if self.completed_tool_details:
             recent = self.completed_tool_details[-5:]
-            lines.append(" → ".join(recent))
+            for detail in recent:
+                lines.append(detail)
 
         # 当前工具（带具体参数）
         if self.current_tool:

@@ -56,6 +56,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 /start - 启动/重置
 /help - 帮助信息
 /projects - 列出所有项目
+/sync - 同步 Claude Code 项目
 /project [编号或路径] - 切换工作目录
 /mode [auto|safe] - 查看或切换执行模式
 /clear - 清空当前会话
@@ -80,6 +81,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 项目管理:
   /projects - 列出所有已访问项目
+  /sync - 从 Claude Code 同步项目
   /project - 显示当前工作目录
   /project <编号> - 按编号切换项目
   /project <路径> - 切换到新目录
@@ -301,6 +303,20 @@ async def cmd_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(chunk)
 
 
+async def cmd_sync(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """处理 /sync 命令 - 同步 Claude Code 项目"""
+    if not check_user(update.effective_user.id):
+        return
+
+    new_count, existing_count = session_manager.sync_claude_projects()
+    total = new_count + existing_count
+    await update.message.reply_text(
+        "🔄 项目同步完成\n新增: {} 个\n已存在: {} 个\n总计: {} 个项目\n使用 /projects 查看列表".format(
+            new_count, existing_count, total
+        )
+    )
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理普通文本消息"""
     if not check_user(update.effective_user.id):
@@ -405,6 +421,7 @@ def main():
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("stop", cmd_stop))
     app.add_handler(CommandHandler("logs", cmd_logs))
+    app.add_handler(CommandHandler("sync", cmd_sync))
 
     # 注册消息处理器
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))

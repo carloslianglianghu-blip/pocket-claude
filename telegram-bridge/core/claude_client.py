@@ -85,9 +85,21 @@ class ClaudeClient:
         "safe": "acceptEdits",
     }
 
+    # 各模式允许的工具
+    ALLOWED_TOOLS = {
+        "auto": ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"],
+        "safe": ["Read", "Edit", "Write", "Grep", "Glob"],  # safe 模式不自动允许 Bash
+    }
+
     def _build_command(self, prompt, continue_session=False, stream_json=False, execution_mode="safe"):
         permission_mode = self.PERMISSION_MODES.get(execution_mode, "acceptEdits")
         cmd = [self.claude_path, "--print", "--permission-mode", permission_mode]
+
+        # 添加允许的工具列表
+        allowed_tools = self.ALLOWED_TOOLS.get(execution_mode, self.ALLOWED_TOOLS["safe"])
+        if allowed_tools:
+            cmd.extend(["--allowed-tools", ",".join(allowed_tools)])
+
         if stream_json:
             cmd.extend(["--output-format", "stream-json", "--verbose"])
         if continue_session:

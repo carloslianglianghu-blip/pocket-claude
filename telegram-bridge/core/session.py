@@ -3,11 +3,13 @@ import json
 import os
 import uuid
 import logging
+from typing import List, Tuple
 
 logger = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "sessions")
 MAPPING_FILE = os.path.join(DATA_DIR, "project_mapping.json")
+CLAUDE_PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 
 
 def _get_active_file(platform: str) -> str:
@@ -155,6 +157,85 @@ class SessionManager:
         if 1 <= index <= len(projects):
             return projects[index - 1]
         return None
+
+    @staticmethod
+    def decode_claude_project_path(dir_name: str) -> str:
+        """将 Claude Code 项目目录名解码为真实路径
+
+        目录名格式: -root-xxx-yyy -> 尝试多种路径组合
+        例如: -root-dev-by-im -> /root/dev-by-im (优先) 或 /root/dev/by/im
+        """
+        if not dir_name.startswith("-root"):
+            return ""
+        rest = dir_name[5:]  # 去掉 -root
+        if rest.startswith("-"):
+            rest = rest[1:]  # 去掉 -root- 后的 -
+
+        # 策略：优先尝试保留原始连字符（更常见的情况），
+        # 然后尝试逐级将 - 替换为 /
+        candidates = ["/root/" + rest]
+        parts = rest.split("-")
+        # 生成所有可能的路径组合（从少替换到多替换）
+        # 例如 dev-by-im -> /root/dev-by-im, /root/dev/by-im, /root/dev-by/im, /root/dev/by/im
+        for i in range(1, len(parts)):
+            path = "/root/" + "/".join(parts[:i]) + "/" + "-".join(parts[i:])
+            candidates.append(path)
+        # 全替换
+        candidates.append("/root/" + "/".join(parts))
+
+        # 去重并检查哪个路径存在
+        seen = set()
+        for cand in candidates:
+            if cand in seen:
+                continue
+            seen.add(cand)
+            if os.path.isdir(cand):
+                return cand
+
+        # 都不存在，返回原始路径（保留连字符）
+        return "/root/" + rest
+
+    def sync_claude_projects(self) -> Tuple[int, int]:
+        """扫描 ~/.claude/projects/ 并导入到项目列表
+
+        Returns:
+            (新增数量, 已存在数量)
+        """
+        if not os.path.isdir(CLAUDE_PROJECTS_DIR):
+            logger.warning(f"Claude 项目目录不存在: {CLAUDE_PROJECTS_DIR}")
+            return 0, 0
+
+        new_count = 0
+        existing_count = 0
+
+        for dir_name in os.listdir(CLAUDE_PROJECTS_DIR):
+            dir_path = os.path.join(CLAUDE_PROJECTS_DIR, dir_name)
+            if not os.path.isdir(dir_path):
+                continue
+            if not dir_name.startswith("-root"):
+                continue
+
+            real_path = self.decode_claude_project_path(dir_name)
+            if not real_path or not os.path.isdir(real_path):
+                continue
+
+            if real_path in self.project_sessions:
+                existing_count += 1
+                continue
+
+            # 创建空 session 记录，仅建立映射
+            session = Session(working_dir=real_path)
+            self.sessions[session.id] = session
+            self.project_sessions[real_path] = session.id
+            self._save(session)
+            new_count += 1
+            logger.info(f"[SYNC] 导入项目: {real_path} (session={session.id})")
+
+        if new_count > 0:
+            self._save_mapping()
+
+        logger.info(f"[SYNC] 同步完成: 新增 {new_count}, 已存在 {existing_count}")
+        return new_count, existing_count
 
     def _session_file(self, session_id):
         return os.path.join(DATA_DIR, "{}.json".format(session_id))
