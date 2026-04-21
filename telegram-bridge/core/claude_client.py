@@ -83,12 +83,14 @@ class ClaudeClient:
     PERMISSION_MODES = {
         "auto": "dontAsk",  # bypassPermissions 在 root 下被禁止
         "safe": "acceptEdits",
+        "plan": "plan",  # 只读模式，不执行修改操作
     }
 
     # 各模式允许的工具
     ALLOWED_TOOLS = {
         "auto": ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"],
         "safe": ["Read", "Edit", "Write", "Grep", "Glob"],  # safe 模式不自动允许 Bash
+        "plan": ["Read", "Grep", "Glob", "WebFetch", "WebSearch"],  # plan 模式只允许只读工具
     }
 
     def _build_command(self, prompt, continue_session=False, stream_json=False, execution_mode="safe"):

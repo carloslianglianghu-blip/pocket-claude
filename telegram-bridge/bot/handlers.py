@@ -90,6 +90,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
   /mode - 显示当前执行模式
   /mode auto - 自动模式（跳过所有确认）
   /mode safe - 安全模式（自动接受编辑）
+  /mode plan - 计划模式（只读不执行）
 
 会话管理:
   /clear - 清空当前对话上下文
@@ -173,6 +174,7 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
 MODE_DESCRIPTIONS = {
     "auto": "自动模式 - 自动处理所有权限请求 (dontAsk)",
     "safe": "安全模式 - 自动接受编辑，其他需确认 (acceptEdits)",
+    "plan": "计划模式 - 只读不执行，适合分析代码 (plan)",
 }
 
 
@@ -194,7 +196,7 @@ async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     mode = args[0].lower()
     if mode not in MODE_DESCRIPTIONS:
-        await update.message.reply_text("❌ 未知模式: {}\n可选: auto, safe".format(mode))
+        await update.message.reply_text("❌ 未知模式: {}\n可选: auto, safe, plan".format(mode))
         return
 
     session.execution_mode = mode

@@ -174,6 +174,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
   /mode - 显示当前执行模式
   /mode auto - 自动模式（跳过所有确认）
   /mode safe - 安全模式（自动接受编辑）
+  /mode plan - 计划模式（只读不执行）
 
 会话管理:
   /clear - 清空对话上下文
@@ -242,6 +243,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             mode_descriptions = {
                 "auto": "自动模式 - 自动处理所有权限请求 (dontAsk)",
                 "safe": "安全模式 - 自动接受编辑，其他需确认 (acceptEdits)",
+                "plan": "计划模式 - 只读不执行，适合分析代码 (plan)",
             }
             args = command.strip().split(maxsplit=1)
             if len(args) == 1:
@@ -249,7 +251,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
                 return f"🔧 当前执行模式: {session.execution_mode}\n{desc}"
             mode = args[1].strip().lower()
             if mode not in mode_descriptions:
-                return f"❌ 未知模式: {mode}\n可选: auto, safe"
+                return f"❌ 未知模式: {mode}\n可选: auto, safe, plan"
             session.execution_mode = mode
             self.session_manager._save(session)
             return f"✅ 执行模式已切换为: {mode}\n{mode_descriptions[mode]}"
