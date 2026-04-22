@@ -17,6 +17,11 @@ class Settings:
         # DingTalk
         self.dingtalk_client_id = os.getenv("DINGTALK_CLIENT_ID", "")
         self.dingtalk_client_secret = os.getenv("DINGTALK_CLIENT_SECRET", "")
+        # 用户白名单（逗号分隔的 sender_id）
+        dingtalk_allowed_str = os.getenv("DINGTALK_ALLOWED_USERS", "")
+        self.dingtalk_allowed_users = set(
+            uid.strip() for uid in dingtalk_allowed_str.split(",") if uid.strip()
+        )
 
         # Proxy
         self.https_proxy = os.getenv("HTTPS_PROXY", "")

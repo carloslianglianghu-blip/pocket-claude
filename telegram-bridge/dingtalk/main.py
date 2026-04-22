@@ -20,6 +20,14 @@ from bot.messages import split_message
 logger = logging.getLogger(__name__)
 
 
+def check_user(sender_id: str) -> bool:
+    """验证钉钉用户身份"""
+    # 未配置白名单时，允许所有人（向后兼容）
+    if not settings.dingtalk_allowed_users:
+        return True
+    return sender_id in settings.dingtalk_allowed_users
+
+
 class DingTalkEventHandler(dingtalk_stream.EventHandler):
     """处理钉钉事件回调"""
 
@@ -51,7 +59,13 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             sender_nick = chatbot_msg.sender_nick or "用户"
             sender_id = chatbot_msg.sender_id
 
-            logger.info(f"收到消息: sender={sender_nick}")
+            logger.info(f"收到消息: sender={sender_nick}, id={sender_id}")
+
+            # 验证用户身份
+            if not check_user(sender_id):
+                logger.warning(f"未授权用户: sender_id={sender_id}")
+                self.reply_text("❌ 未授权的用户", chatbot_msg)
+                return dingtalk_stream.AckMessage.STATUS_OK, "unauthorized"
 
             # 获取文本内容
             user_text = ""
@@ -87,7 +101,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 
         # /projects 命令 - 列出所有项目（优先匹配，避免被 /project 拦截）
         if cmd in ["/projects", "/项目列表"]:
-            projects = self.session_manager.list_projects()
+            projects = self.session_manager.list_projects(user_id=sender_id)
             if not projects:
                 return "📂 暂无项目记录\n使用 /project <目录> 创建新项目"
             lines = ["📂 项目列表"]
@@ -103,16 +117,15 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             args = command.strip().split(maxsplit=1)
             if len(args) == 1:
                 # 显示当前目录
-                session = self.session_manager.get_active()
+                session = self.session_manager.get_active(user_id=sender_id)
                 current_dir = session.working_dir if session else "暂未选择"
-                logger.info(f"[PROJECT] 查询当前目录: active_working_dir={self.session_manager.active_working_dir}, result={current_dir}")
                 return f"📂 当前目录: {current_dir}"
             else:
                 # 切换目录
                 new_path = args[1].strip()
                 # 支持编号切换
                 if new_path.isdigit():
-                    project_path = self.session_manager.get_project_by_index(int(new_path))
+                    project_path = self.session_manager.get_project_by_index(int(new_path), user_id=sender_id)
                     if not project_path:
                         return f"❌ 项目编号 {new_path} 不存在，使用 /projects 查看列表"
                     new_path = project_path
@@ -121,17 +134,15 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
                     raw_path = new_path
                     if new_path.startswith("~"):
                         new_path = os.path.expanduser(new_path)
-                    logger.info(f"[PROJECT] 路径切换: raw_path={raw_path}, expanded={new_path}, abs={os.path.abspath(new_path)}")
-                session, error = self.session_manager.switch_project(new_path)
+                    logger.info(f"[PROJECT] 路径切换: raw_path={raw_path}, expanded={new_path}")
+                session, error = self.session_manager.switch_project(new_path, user_id=sender_id)
                 if error:
                     return f"❌ {error}"
-                logger.info(f"[PROJECT] 切换结果: session_id={session.id}, session.working_dir={session.working_dir}")
-                logger.info(f"[PROJECT] active_working_dir={self.session_manager.active_working_dir}")
-                logger.debug(f"[PROJECT] project_sessions={self.session_manager.project_sessions}")
+                logger.info(f"[PROJECT] 切换结果: session_id={session.id}, dir={session.working_dir}")
                 return f"✅ 已切换目录: {session.working_dir}\n📝 会话ID: {session.id}\n💬 对话轮数: {len(session.history)}"
 
         # 其他命令需要活跃会话
-        session = self.session_manager.get_active()
+        session = self.session_manager.get_active(user_id=sender_id)
         if not session:
             return "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
 
@@ -209,7 +220,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             return "\n".join(lines)
 
         elif cmd in ["/clear", "/清空"]:
-            self.session_manager.clear()
+            self.session_manager.clear(user_id=sender_id)
             return "✅ 会话已清空"
 
         elif cmd in ["/stop", "/终止"]:
@@ -257,7 +268,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
             return f"✅ 执行模式已切换为: {mode}\n{mode_descriptions[mode]}"
 
         elif cmd in ["/sync", "/同步"]:
-            new_count, existing_count = self.session_manager.sync_claude_projects()
+            new_count, existing_count = self.session_manager.sync_claude_projects(user_id=sender_id)
             total = new_count + existing_count
             return f"🔄 项目同步完成\n新增: {new_count} 个\n已存在: {existing_count} 个\n总计: {total} 个项目\n使用 /projects 查看列表"
 
@@ -266,7 +277,7 @@ class DingTalkChatbotHandler(dingtalk_stream.ChatbotHandler):
 
     async def _handle_message(self, text: str, sender_id: str, chatbot_msg):
         """处理普通消息（使用 AI 卡片实时通知）"""
-        session = self.session_manager.get_active()
+        session = self.session_manager.get_active(user_id=sender_id)
         if not session:
             self.reply_text("⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目", chatbot_msg)
             return

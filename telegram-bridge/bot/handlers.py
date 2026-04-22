@@ -34,11 +34,12 @@ def check_user(user_id):
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /start 命令"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         await update.message.reply_text("未授权的用户")
         return
 
-    session = session_manager.get_active()
+    session = session_manager.get_active(user_id=uid)
     if not session:
         await update.message.reply_text(
             "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
@@ -107,12 +108,13 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /project 命令"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
     args = context.args
     if not args:
-        session = session_manager.get_active()
+        session = session_manager.get_active(user_id=uid)
         current_dir = session.working_dir if session else session_manager.default_project_dir
         await update.message.reply_text("📂 当前目录: {}".format(current_dir))
         return
@@ -120,7 +122,7 @@ async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
     new_path = args[0]
     # 支持编号切换
     if new_path.isdigit():
-        project_path = session_manager.get_project_by_index(int(new_path))
+        project_path = session_manager.get_project_by_index(int(new_path), user_id=uid)
         if not project_path:
             await update.message.reply_text("❌ 项目编号 {} 不存在，使用 /projects 查看列表".format(new_path))
             return
@@ -129,7 +131,7 @@ async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if new_path.startswith("~"):
             new_path = os.path.expanduser(new_path)
 
-    session, error = session_manager.switch_project(new_path)
+    session, error = session_manager.switch_project(new_path, user_id=uid)
     if error:
         await update.message.reply_text("❌ {}".format(error))
         return
@@ -141,10 +143,11 @@ async def cmd_project(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_projects(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /projects 命令 - 列出所有项目"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    projects = session_manager.list_projects()
+    projects = session_manager.list_projects(user_id=uid)
     if not projects:
         await update.message.reply_text("📂 暂无项目记录\n使用 /project <目录> 创建新项目")
         return
@@ -162,10 +165,11 @@ async def cmd_projects(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /clear 命令"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    if session_manager.clear():
+    if session_manager.clear(user_id=uid):
         await update.message.reply_text("✅ 会话已清空")
     else:
         await update.message.reply_text("❌ 没有活跃会话")
@@ -180,10 +184,11 @@ MODE_DESCRIPTIONS = {
 
 async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /mode 命令 - 查看或切换执行模式"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    session = session_manager.get_active()
+    session = session_manager.get_active(user_id=uid)
     if not session:
         await update.message.reply_text("❌ 没有活跃会话")
         return
@@ -206,10 +211,11 @@ async def cmd_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /status 命令"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    session = session_manager.get_active()
+    session = session_manager.get_active(user_id=uid)
     if not session:
         await update.message.reply_text("❌ 没有活跃会话，使用 /start 创建")
         return
@@ -244,10 +250,11 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /stop 命令 - 终止当前任务"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    session = session_manager.get_active()
+    session = session_manager.get_active(user_id=uid)
     if not session:
         await update.message.reply_text("❌ 没有活跃会话")
         return
@@ -270,10 +277,11 @@ async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /logs 命令 - 查看任务输出"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    session = session_manager.get_active()
+    session = session_manager.get_active(user_id=uid)
     if not session:
         await update.message.reply_text("❌ 没有活跃会话")
         return
@@ -307,10 +315,11 @@ async def cmd_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_sync(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理 /sync 命令 - 同步 Claude Code 项目"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
-    new_count, existing_count = session_manager.sync_claude_projects()
+    new_count, existing_count = session_manager.sync_claude_projects(user_id=uid)
     total = new_count + existing_count
     await update.message.reply_text(
         "🔄 项目同步完成\n新增: {} 个\n已存在: {} 个\n总计: {} 个项目\n使用 /projects 查看列表".format(
@@ -321,11 +330,12 @@ async def cmd_sync(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """处理普通文本消息"""
+    uid = str(update.effective_user.id)
     if not check_user(update.effective_user.id):
         return
 
     user_text = update.message.text
-    session = session_manager.get_active()
+    session = session_manager.get_active(user_id=uid)
     if not session:
         await update.message.reply_text(
             "⚠️ 暂未选择工作项目，请使用 /project <目录> 选择或创建项目"
