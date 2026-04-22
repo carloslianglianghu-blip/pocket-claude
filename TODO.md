@@ -87,7 +87,7 @@
 ## 项目结构
 
 ```
-telegram-bridge/
+pocket-claude/
 ├── bot/
 │   ├── __init__.py
 │   ├── main.py              # 入口

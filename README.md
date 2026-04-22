@@ -20,7 +20,6 @@
 #### 1. 安装依赖
 
 ```bash
-cd telegram-bridge
 pip install -r requirements.txt
 ```
 
@@ -189,7 +188,7 @@ Claude: [执行测试并返回结果]
 ## 项目结构
 
 ```
-telegram-bridge/
+pocket-claude/
 ├── bot/
 │   ├── handlers.py      # Telegram 命令处理
 │   └── messages.py      # 消息分片处理

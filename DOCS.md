@@ -19,8 +19,8 @@
 
 ```bash
 # 克隆项目
-git clone https://github.com/yourrepo/telegram-bridge.git
-cd telegram-bridge
+git clone https://github.com/carloslianglianghu-blip/pocket-claude.git
+cd pocket-claude
 
 # 创建虚拟环境
 python3.8 -m venv venv
@@ -110,7 +110,7 @@ python3.8 main.py --platform telegram
 ## 项目结构
 
 ```
-telegram-bridge/
+pocket-claude/
 ├── bot/                    # Telegram 机器人模块
 │   ├── handlers.py         # 消息处理和命令
 │   └── messages.py         # 消息分片工具
@@ -297,7 +297,7 @@ telegram-bridge/
 │                                                              │
 │  用户: /projects                                             │
 │  Bot: 📂 项目列表                                            │
-│       1. /root/dev-by-im 💬 10轮                             │
+│       1. /root/pocket-claude 💬 10轮                             │
 │       2. /root/ui-to-dsl (活跃) 💬 5轮                       │
 │       3. /root/ui-desc-helper 💬 3轮                         │
 │       ...                                                    │

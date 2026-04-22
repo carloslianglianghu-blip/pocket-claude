@@ -229,7 +229,7 @@ class SessionManager:
         """将 Claude Code 项目目录名解码为真实路径
 
         目录名格式: -root-xxx-yyy -> 尝试多种路径组合
-        例如: -root-dev-by-im -> /root/dev-by-im (优先) 或 /root/dev/by/im
+        例如: -root-pocket-claude -> /root/pocket-claude (优先) 或 /root/pocket/claude
         """
         if not dir_name.startswith("-root"):
             return ""

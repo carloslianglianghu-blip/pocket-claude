@@ -1,5 +1,5 @@
-# Telegram
-telegram-bridge/.env
+# Env
+.env
 
 # Python
 __pycache__/
@@ -25,7 +25,7 @@ build/
 Thumbs.db
 
 # Data
-telegram-bridge/data/sessions/*.json
+data/sessions/*.json
 
 # Logs
 *.log

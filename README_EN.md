@@ -18,7 +18,6 @@ Claude Code in your pocket — control [Claude Code](https://docs.anthropic.com/
 ### Option 1: Run Directly
 
 ```bash
-cd telegram-bridge
 pip install -r requirements.txt
 cp .env.example .env
 # Edit .env with your credentials
@@ -152,7 +151,7 @@ docker-compose --profile telegram up -d telegram
 ## Project Structure
 
 ```
-telegram-bridge/
+pocket-claude/
 ├── bot/
 │   ├── handlers.py      # Telegram command handlers
 │   └── messages.py      # Message splitting

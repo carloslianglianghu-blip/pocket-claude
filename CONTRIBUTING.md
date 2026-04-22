@@ -10,10 +10,10 @@ git clone https://github.com/your-repo/pocket-claude.git
 cd pocket-claude
 
 # 安装依赖
-pip install -r telegram-bridge/requirements.txt
+pip install -r requirements.txt
 
 # 配置环境
-cp telegram-bridge/.env.example telegram-bridge/.env
+cp .env.example .env
 ```
 
 ## 代码规范
@@ -46,7 +46,7 @@ docs: 更新 README 安装说明
 ## 项目结构
 
 ```
-telegram-bridge/
+pocket-claude/
 ├── bot/           # Telegram 相关代码
 ├── dingtalk/      # 钉钉相关代码
 ├── core/          # 核心模块（会话、任务、Claude 调用）
