@@ -1,6 +1,6 @@
-# Claude Code IM Bridge
+# Pocket Claude
 
-Control [Claude Code](https://docs.anthropic.com/en/docs/claude-code) remotely via IM (DingTalk/Telegram) — develop anywhere, anytime.
+Claude Code in your pocket — control [Claude Code](https://docs.anthropic.com/en/docs/claude-code) remotely via IM (DingTalk/Telegram), develop anywhere, anytime.
 
 [中文文档](README.md)
 
@@ -103,7 +103,7 @@ docker-compose --profile telegram up -d telegram
                        │                  │
                        ▼                  ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                      IM Bridge Server                            │
+│                    Pocket Claude Server                        │
 │  ┌──────────────────┐              ┌──────────────────┐         │
 │  │  DingTalk Handler │              │ Telegram Handler │         │
 │  │  (Stream mode)    │              │  (Polling mode)  │         │

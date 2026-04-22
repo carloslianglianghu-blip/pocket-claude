@@ -1,6 +1,6 @@
-# Claude Code IM Bridge
+# Pocket Claude
 
-通过 IM 工具远程控制 Claude Code，随时随地开发项目。
+口袋里的 Claude Code — 通过 IM 远程控制 Claude Code，随时随地开发项目。
 
 [English](README_EN.md)
 
@@ -140,7 +140,7 @@ Claude: [执行测试并返回结果]
                       │                  │
                       ▼                  ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                       IM Bridge 服务                             │
+│                    Pocket Claude Server                        │
 │  ┌──────────────────┐              ┌──────────────────┐         │
 │  │  DingTalk Handler │              │ Telegram Handler │         │
 │  │  (Stream 模式)    │              │  (Polling 模式)  │         │

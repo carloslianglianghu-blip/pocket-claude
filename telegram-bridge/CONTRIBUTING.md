@@ -1,13 +1,13 @@
 # 贡献指南
 
-感谢您对 Claude Code IM Bridge 的关注！
+感谢您对 Pocket Claude 的关注！
 
 ## 开发环境设置
 
 ```bash
 # 克隆仓库
-git clone https://github.com/your-repo/claude-code-im-bridge.git
-cd claude-code-im-bridge
+git clone https://github.com/your-repo/pocket-claude.git
+cd pocket-claude
 
 # 安装依赖
 pip install -r telegram-bridge/requirements.txt

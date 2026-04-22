@@ -1,4 +1,4 @@
-# 更新日志
+# Pocket Claude 更新日志
 
 ## [Unreleased]
 

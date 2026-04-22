@@ -4,7 +4,7 @@ services:
   # 钉钉机器人
   dingtalk:
     build: .
-    container_name: claude-im-dingtalk
+    container_name: pocket-claude-dingtalk
     restart: unless-stopped
     env_file:
       - .env
@@ -16,7 +16,7 @@ services:
   # Telegram 机器人（可选）
   telegram:
     build: .
-    container_name: claude-im-telegram
+    container_name: pocket-claude-telegram
     restart: unless-stopped
     env_file:
       - .env
