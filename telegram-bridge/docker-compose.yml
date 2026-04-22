@@ -1,0 +1,28 @@
+version: '3.8'
+
+services:
+  # 钉钉机器人
+  dingtalk:
+    build: .
+    container_name: claude-im-dingtalk
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ~/.claude:/root/.claude:ro  # Claude Code 配置
+    command: python dingtalk/main.py
+
+  # Telegram 机器人（可选）
+  telegram:
+    build: .
+    container_name: claude-im-telegram
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ~/.claude:/root/.claude:ro
+    command: python bot/main.py
+    profiles:
+      - telegram  # 默认不启动，使用 --profile telegram 启用

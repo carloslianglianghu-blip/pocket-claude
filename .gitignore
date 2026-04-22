@@ -9,6 +9,7 @@ __pycache__/
 .Python
 venv/
 .venv/
+ENV/
 *.egg-info/
 dist/
 build/
@@ -28,3 +29,11 @@ telegram-bridge/data/sessions/*.json
 
 # Logs
 *.log
+
+# 单实例锁文件
+*.lock
+
+# 测试
+.pytest_cache/
+.coverage
+htmlcov/
